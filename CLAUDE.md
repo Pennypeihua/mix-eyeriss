@@ -1,0 +1,226 @@
+# CLAUDE.md — 邱瀝毅專題 / Reconfigurable Multi-Precision PE
+
+這個檔案是 Claude Code 每次 session 的常駐 context。修改前請先看 `docs/plan.md`。
+
+---
+
+## 1. 這個專案在做什麼
+
+NCKU 電機系大學部專題（senior project）。目標：
+
+> 在一個**完整的 Eyeriss v2 加速器**上，把 PE 的 MAC 換成**可重配置的多精度 MAC**（INT2 / INT4 / INT8 / FP16 動態切換），在 Xilinx FPGA 上實作、驗證、評估。
+
+三個技術支柱：
+
+| 支柱 | 來源 | 本專題怎麼用 |
+|---|---|---|
+| Row-Stationary dataflow + PE/spad 架構 | Eyeriss v1 (JSSC 2017) | 直接沿用 |
+| Cluster + HM-NoC + sparse CSC PE | Eyeriss v2 (JETCAS 2019) | 直接沿用，當 baseline |
+| Divide-and-Conquer 多精度 MAC（2b×2b 為 building block） | Devic et al. (NEWCAS 2021) | 採用原則，但 **scale 到 16-bit datapath + 自己擴展 FP16** |
+
+**Contribution** = 把 Devic 的 integer multi-precision MAC 擴展支援 FP16，並整合進完整 Eyeriss v2 架構（sparse PE + HM-NoC 4 modes），在 FPGA 上量化 overhead。
+
+---
+
+## 2. 最容易搞錯的七件事
+
+寫 code 或回答問題前先確認這幾點，**這些都踩過**：
+
+1. **`mult_16x16_dnc.v` 的「16×16」是 operand bus 寬度，不是 INT16 乘法。**
+   INT8 / INT4 / INT2 / FP16 mantissa 都是這一個 16-bit datapath 的 mode。
+   選 16-bit 的理由：FP16 mantissa 是 11-bit（padding 到 12-bit）→ 容器至少要 12-bit；
+   往上取 2 的冪次得 16-bit = 8 個 2-bit lane，SIMD packing 整齊。
+
+2. **Devic 2021 原文是純整數、32-bit CPU MAC，完全沒有 FP。**
+   不要說「依照 Devic 的 FP16 設計」——那是本專題自己加的。
+   Devic 原文 = 256 個 2×2 units（32-bit）、8 層 adder tree、28nm ASIC、RISC-V RI5CY 用。
+   本專題 = 64 個 2×2 units（16-bit）、FPGA、accelerator PE 用。
+
+3. **OpenEye 只能當架構參考，絕對不 fork code。**
+   所有 RTL 自己寫。這是教授的指示，也是 contribution 的前提。
+
+4. **L version 和 D version 是同一份 RTL。**
+   差別只在 `(* use_dsp = "no" *)` 這個 attribute 有沒有加。
+   不要寫成兩份獨立的 multiplier。
+
+5. **小精度 mode 天生就是 SIMD。**
+   16-bit container 可 pack：1× FP16 / 2× INT8 / 4× INT4 / 8× INT2。
+   這是 D&C 的直接結果，不是額外功能。
+   （但 SIMD 的輸出組裝方式還沒定案，見 §7 Q6。）
+
+6. **不要編造論文數字。**
+   任何 spad 大小、area、power、throughput 數字都要標出處（論文 + section/table/figure）。
+   沒有來源就明說「這是推論 / 這是建議」，不要混在一起講。
+
+7. **Golden model 先寫，RTL 後寫。**
+   每個 module 都要有對應的 Python reference 在 `golden/`，testbench 跟它對答案。
+
+---
+
+## 3. 目前進度
+
+- **Phase 1 Week 3**（總共 Phase 0–8，27 週）
+- 已完成：`mult_2x2.v` + testbench（窮舉 16 case 綠）、`mult_int8.v`（legacy，之後刪）、Python golden 基礎
+- 進行中：`mult_16x16_dnc.v` 骨架，MODE_INT8 先跑通
+- 下一步：Week 4 擴 MODE_FP16_MANT / MODE_INT4 / MODE_INT2
+
+完整 phase 表在 `docs/plan.md` §4。
+
+---
+
+## 4. Repo 架構與每個檔案的職責
+
+```
+rtl/
+  mac/
+    mult_2x2.v              2b×2b unsigned multiplier，4-bit 輸出。整個設計的 primitive。
+                            帶 (* use_dsp="no" *)。已完成。
+    mult_16x16_dnc.v        核心。16-bit operand bus，內含 64 個 mult_2x2（8×8 grid）。
+                            mode 訊號選哪些 partial product 進加總。
+                            v1 modes: INT2(0), INT4(1), INT8(2), W16(3)；FP16 mantissa 走 W16
+                            v2 modes: INT16、asymmetric（看 Q7）
+    fp16/
+      fp16_unpack.v         拆 sign / exp / mantissa，補 implicit leading 1，偵測 zero/inf/NaN
+      sign_xor.v            sign_out = sign_a ^ sign_b
+      exp_adder.v           6-bit adder + bias(15) 相減，含 overflow/underflow flag
+      normalize.v           priority encoder + 1-bit 左移，調整 exponent
+      round.v               round-to-nearest-even（guard / round / sticky）
+      fp16_pack.v           組回 FP16，處理 overflow→inf / underflow→0
+    fp16_mult_top.v         串起 fp16/*，mantissa 部分呼叫 mult_16x16_dnc(MODE_W16)
+    mac_top.v               multiplier + accumulator。INT 走 INT32 accumulator，
+                            FP16 accumulator 精度未定（見 Q2）
+  pe/
+    spad_iact_data.v        input activation data spad
+    spad_iact_addr.v        CSC address vector spad（sparse 用）
+    spad_weight_data.v      weight data spad
+    spad_weight_addr.v      CSC address vector spad（sparse 用）
+    spad_psum.v             partial sum spad
+    precision_packer.v      spad entry ↔ MAC operand 的 bit slicing（多精度 pack/unpack）
+    csc_decode.v            CSC 解碼 + zero-skip FSM
+    pe_control.v            PE 主控。Eyeriss v2 sparse PE 是 7 級 pipeline
+    pe_top.v                整合上述 + mac_top
+  cluster/
+    glb.v                   cluster global buffer（Eyeriss v2 是 12 KB/cluster）
+    glb_control.v           GLB 讀寫控制，分 iact / psum bank
+    noc_local.v             router cluster ↔ PE cluster 之間的 all-to-all
+    cluster_top.v           整合 12 個 PE + GLB + local NoC
+  noc/
+    noc_mesh_iact.v         iact 的 HM-NoC（4 modes）
+    noc_mesh_weight.v       weight 的 HM-NoC（4 modes）
+    noc_mesh_psum.v         psum 的 HM-NoC（只做縱向累加，不需 4 modes）
+    noc_mode_control.v      mode selector + arbitration
+  mem/
+    dma_engine.v            DDR ↔ GLB 搬運（Phase 5）
+  top/
+    accelerator_top.v       頂層整合
+
+tb/
+  unit/                     單一 module 測試，檔名對應 rtl 的 module + _tb
+  pe/                       PE 級：1D convolution（dense 版 + sparse 版）
+  cluster/                  cluster 級：一層 CONV
+  top/                      系統級：完整 CONV layer + NoC 4 modes 驗證
+
+golden/                     Python reference models，跟 rtl 的 module 一一對應
+  mult_2x2.py               2×2 + INT8 分解參考
+  mult_16x16_dnc.py         各 mode 的參考實作
+  fp16_mult.py              完整 FP16 乘法（RNE），對照 numpy.float16
+  csc_encode.py             dense tensor → CSC 格式
+  csc_decode.py             CSC → dense（驗證用）
+  precision_pack.py         多精度 pack/unpack 參考
+  conv.py                   conv layer 級參考（dense + sparse + 各精度）
+
+sim/Makefile                各 testbench 的 iverilog target
+syn/vivado_scripts/         synth_L.tcl（use_dsp=no）、synth_D.tcl、impl.tcl
+syn/constraints/timing.xdc  clock constraint
+docs/plan.md                完整專題計畫（scope / phase / open questions / 參考文獻）
+docs/*-reading-notes.md     論文筆記
+```
+
+---
+
+## 5. 工作規則
+
+**寫 module 的順序**：Python golden → testbench → RTL → 跑綠 → commit。
+不要先寫 RTL 再補 golden，會變成拿 RTL 的 bug 當答案。
+
+**Testbench 策略**：
+- 輸入空間小就窮舉（INT2: 16 case、INT4: 256 case、INT8: 65536 case、FP16 mantissa: 4096×4096）
+- 空間太大就 random + corner cases（全 0、全 1、只設 MSB、臨界值）
+- 一定要印 `PASS (n/n)` 或 `FAIL (n errors)`，方便 grep
+
+**改動原則**：增量修改，不要整份重寫。
+使用者偏好「在現有結構上擴充」而不是「我幫你重寫一版更好的」。
+如果覺得既有設計有問題，先說明問題再問要不要改，不要直接重寫。
+
+**不確定就說**：
+scope 上的決定（要不要做某功能、哪個精度優先）要問，不要自己假設。
+§7 的 open questions 都還沒有答案，碰到就停下來問。
+
+**Commit 粒度**：一個 testbench 轉綠就 commit 一次。
+
+---
+
+## 6. 建置與測試
+
+```bash
+# 單一 testbench
+iverilog -g2012 -o build/<name>_tb <需要的 rtl 檔案...> tb/unit/<name>_tb.v
+vvp build/<name>_tb
+
+# Python golden
+cd golden && python <module>.py
+```
+
+**必須加 `-g2012`** —— 用到 SystemVerilog 的 unpacked array of nets（`wire [3:0] pp [0:7][0:7]`）。
+
+**Vivado 還沒設定**：target FPGA part 尚未決定（影響 DSP48E1 vs DSP48E2、BRAM 配置）。
+要跑 synth 前先問使用者板子型號。
+
+---
+
+## 7. 尚未決定的事（碰到請停下來問，不要自己假設）
+
+| # | 問題 | 影響 |
+|---|---|---|
+| Q2 | FP16 accumulator 用 FP16 還是 FP32？ | psum spad 寬度、`mac_top.v` |
+| Q3 | Precision switching 是 static per-layer 還是 dynamic per-cycle？ | PE control 複雜度、spad 寬度 |
+| Q4 | Scope fallback trigger（做不完時砍哪個） | 排程 |
+| Q5 | CSC 的 count field 在多精度下怎麼定義？ | `csc_decode.v`、spad 格式 |
+| Q6 | 各精度的 SIMD 寬度（INT8=2、INT4=4、INT2=8）教授是否認可？ | `mult_16x16_dnc.v` 的輸出組裝結構 |
+| Q7 | 要不要支援 asymmetric（INT4×INT8 之類）？ | MAC mode 數量 |
+| — | Target FPGA part | Vivado 所有設定 |
+
+**Q6 特別重要**：還沒答覆前不要實作 INT4 / INT2 的 SIMD 輸出邏輯。
+如果是 1×（非 SIMD），那兩個 mode 跟 INT8 一樣簡單；
+如果是 SIMD，輸出要改成多 lane 組裝，結構不同。
+
+---
+
+## 8. 參考文獻
+
+| 文獻 | 用途 |
+|---|---|
+| Chen et al., *Eyeriss*, JSSC 2017 | RS dataflow、spad sizing rule（§III）、PE 架構（Fig. 12） |
+| Chen et al., *Eyeriss v2*, JETCAS 2019 | Cluster 階層（Table II）、HM-NoC（§III）、sparse PE（Fig. 17）、規格（Table IV） |
+| Devic et al., NEWCAS 2021 | D&C 多精度 MAC 原則（Fig. 2、Fig. 3、Table I） |
+| Devic et al., JLPEA 2023 | Timeloop/Accelergy 評估方法 |
+| OpenEye (arXiv) | 架構參考，**不 fork** |
+| HMSA, ACM TRETS 2025 | FPGA 混精度 D-MAC/L-MAC，L vs D 的 related work |
+| Xilinx UG579 | DSP48E2 規格（位寬待查證） |
+
+### 已確認的論文數字（可直接引用）
+
+**Eyeriss v2 PE spad**（Fig. 17 + Table IV）：
+iact addr 9×4b、iact data 16×12b、weight addr 16×7b、weight data 96×24b (SRAM)、psum 32×20b
+
+**Eyeriss v2 cluster**（Table II）：
+8×2 cluster array、每 PE cluster 3×4 = 12 PEs、共 192 PEs、GLB cluster 12 KB
+（iact 3×1.5 kB + psum 4×1.875 kB）、總 GLB 192 KB、200 MHz、153.6 GOPS
+
+**Eyeriss v1 RS spad sizing rule**（§III）：
+weight spad = p×q×S、ifmap spad = q×S、psum spad = p
+AlexNet filter row size S：CONV1=11、CONV2=5、CONV3–5=3
+
+**Devic 2021**：
+32-bit 需 (32/2)² = 256 個 2×2 units、最多 8 層 adder tree、28nm FD-SOI @ 200MHz、
+面積 9930 µm²（比 RI5CY 少 10%）、dynamic power 少 25%、energy efficiency 高 50%
