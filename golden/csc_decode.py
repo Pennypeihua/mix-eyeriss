@@ -2,7 +2,7 @@
 # Python reference for CSC decoding (CSC -> dense). Format: see csc_encode.py.
 #
 # Decode rule per column c (Eyeriss v2 §IV-A):
-#   entries addr[c] .. addr[c+1]-1 belong to column c;
+#   entries addr[c-1] .. addr[c]-1 belong to column c (addr[-1] = 0);
 #   row position starts at -1, each entry advances it by count+1.
 # This is the same walk csc_decode.v will do, so the RTL testbench can also
 # check the (row, col) sequence from csc_decode_walk, not only the final matrix.
@@ -16,7 +16,8 @@ def csc_decode_walk(csc: CSC):
     """Yield (row, col, data) for every stored entry, in storage order."""
     for c in range(csc.n_cols):
         row = -1
-        for k in range(csc.addr[c], csc.addr[c + 1]):
+        lo, hi = csc.col_range(c)
+        for k in range(lo, hi):
             row += csc.count[k] + 1
             yield row, c, csc.data[k]
 
@@ -38,9 +39,8 @@ def csc_decode(csc: CSC, n_rows: int):
 
 
 def check_csc_invariants(csc: CSC, count_bits: int = COUNT_BITS):
-    assert csc.addr[0] == 0
-    assert all(x <= y for x, y in zip(csc.addr, csc.addr[1:])), "addr not monotonic"
-    assert csc.addr[-1] == len(csc.data) == len(csc.count)
+    assert all(x <= y for x, y in zip([0] + csc.addr, csc.addr)), "addr not monotonic"
+    assert (csc.addr[-1] if csc.addr else 0) == len(csc.data) == len(csc.count)
     assert all(0 <= n < 1 << count_bits for n in csc.count)
     assert all(-128 <= v < 128 for v in csc.data)
 

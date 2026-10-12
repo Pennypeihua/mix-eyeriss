@@ -8,9 +8,13 @@
 #   - data vector    : non-zero values, column-major
 #   - count vector   : per non-zero, # of zeros since the previous non-zero
 #                      *in the same column* (= run length, resets per column)
-#   - address vector : start index of each column in the data vector, plus a
-#                      final end index (Fig. 16 has 8 columns -> 9 addresses).
-#                      An all-zero column repeats the next start address.
+#   - address vector : Fig. 16 lists the start of each column plus a final end
+#                      (8 columns -> 9 addresses). An all-zero column repeats
+#                      the next start address.
+#                      Stored here END-ONLY (as OpenEye does): addr[c] = number
+#                      of data entries through the end of column c. Column c is
+#                      data[addr[c-1] : addr[c]] with addr[-1] taken as 0.
+#                      = Fig. 16's vector without its leading 0.
 #   - count = 4b, data = 8b, one count-data pair = one 12b data-SPad word.
 #
 # Not specified by the paper (this file's choice, revisit if needed):
@@ -19,8 +23,11 @@
 #     count+1 positions and writes a 0 into an already-zero slot.
 #     Trailing zeros at the end of a column need no entry at all.
 #   - 12b word layout {count[3:0], data[7:0]} (count in MSBs), see pack_word.
-#   - The address vector keeps the leading 0 as in Fig. 16. Whether the addr
-#     SPad stores it (and how a 4b addr holds the value 16) is an RTL decision.
+#   - End-only address vector (see above). Open: the last end address of a
+#     full 16-entry iact data SPad is 16, which does not fit the 4b iact addr
+#     SPad word of Fig. 17.
+#   - iact and weight use the same run-length count (paper §IV-A). OpenEye
+#     uses an absolute index for iacts instead; we do not follow that.
 
 from dataclasses import dataclass, field
 
@@ -32,11 +39,14 @@ DATA_BITS = 8
 class CSC:
     data: list = field(default_factory=list)
     count: list = field(default_factory=list)
-    addr: list = field(default_factory=lambda: [0])
+    addr: list = field(default_factory=list)
 
     @property
     def n_cols(self) -> int:
-        return len(self.addr) - 1
+        return len(self.addr)
+
+    def col_range(self, c: int):
+        return (self.addr[c - 1] if c else 0), self.addr[c]
 
 
 def csc_encode_columns(cols, count_bits: int = COUNT_BITS) -> CSC:
@@ -91,7 +101,7 @@ FIG16_MAT = [
 ]
 FIG16_DATA = [_a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l]
 FIG16_COUNT = [1, 0, 0, 0, 1, 2, 3, 1, 1, 0, 0, 0]
-FIG16_ADDR = [0, 2, 5, 6, 6, 7, 9, 9, 12]
+FIG16_ADDR = [2, 5, 6, 6, 7, 9, 9, 12]   # Fig. 16 minus its leading 0
 
 
 if __name__ == "__main__":
@@ -103,12 +113,12 @@ if __name__ == "__main__":
 
     # count overflow: 20-row column, only the last element non-zero
     enc = csc_encode_columns([[0] * 19 + [5]])
-    assert enc.data == [0, 5] and enc.count == [15, 3] and enc.addr == [0, 2], enc
+    assert enc.data == [0, 5] and enc.count == [15, 3] and enc.addr == [2], enc
     print("count overflow: PASS (1/1)")
 
     # all-zero matrix
     enc = csc_encode([[0] * 5 for _ in range(4)])
-    assert enc.data == [] and enc.addr == [0] * 6
+    assert enc.data == [] and enc.addr == [0] * 5
     print("all-zero: PASS (1/1)")
 
     assert pack_word(-1, 15) == 0xFFF and pack_word(0x12, 3) == 0x312
