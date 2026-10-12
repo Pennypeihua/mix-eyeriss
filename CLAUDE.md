@@ -90,11 +90,13 @@ rtl/
     mac_top.v               multiplier + accumulator。INT 走 INT32 accumulator，
                             FP16 accumulator 精度未定（見 Q2）
   pe/
+    spad_1r1w.v             通用 1R1W spad（同步讀 1 cycle、read-first、re=0 hold）。
+                            下面 4 個 data/addr spad 都是它的薄 wrapper，只定 DEPTH/WIDTH。
     spad_iact_data.v        input activation data spad
     spad_iact_addr.v        CSC address vector spad（sparse 用）
     spad_weight_data.v      weight data spad
     spad_weight_addr.v      CSC address vector spad（sparse 用）
-    spad_psum.v             partial sum spad
+    spad_psum.v             partial sum spad，2R2W（SIMD=2，Eyeriss v2 §IV-B）
     precision_packer.v      spad entry ↔ MAC operand 的 bit slicing（多精度 pack/unpack）
     csc_decode.v            CSC 解碼 + zero-skip FSM
     pe_control.v            PE 主控。Eyeriss v2 sparse PE 是 7 級 pipeline
@@ -127,6 +129,7 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   csc_encode.py             dense tensor → CSC 格式
   csc_decode.py             CSC → dense（驗證用）
   precision_pack.py         多精度 pack/unpack 參考
+  spad.py                   5 個 spad 的行為模型 + 產生 testbench 向量
   conv.py                   conv layer 級參考（dense + sparse + 各精度）
 
 sim/Makefile                各 testbench 的 iverilog target
