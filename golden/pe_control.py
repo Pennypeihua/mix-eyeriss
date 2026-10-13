@@ -204,6 +204,50 @@ def write_conv1d_vectors(out_dir, seed=0):
     return path, len(cases), n_win, n_ops
 
 
+# -----------------------------------------------------------------------------
+# pe_top vectors for tb/pe/pe_top_conv1d_tb.v: the same rows as above, plus a
+# psum coming from the PE below for every window (Eyeriss v2 §III-C-3).
+#   R ... (same header + weight words as pe_conv1d_vectors)
+#   per window:
+#   W <i_sparse> <i_n_cols> <i_fill> <i_dcw> <n_iaddr> <n_idata>
+#   <iact addr words> <iact data words>
+#   ceil(M0/2) lines  I <in0> <in1>
+#   ceil(M0/2) lines  O <out0> <out1> <last>     out = conv1d + in (20b)
+# -----------------------------------------------------------------------------
+def write_pe_top_vectors(out_dir, seed=0):
+    from pe_psum import psum_output
+    rng = random.Random(seed)
+    cases = gen_conv1d_cases(rng)
+    rng_in = random.Random(seed + 1)
+    path = Path(out_dir) / "pe_top_conv1d_vectors.hex"
+    m20 = (1 << 20) - 1
+    n_win = 0
+    with path.open("w") as f:
+        for c in cases:
+            img0 = c["windows"][0][0]
+            m0, c0, s = len(c["W"]), len(c["x"]), len(c["W"][0][0])
+            f.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
+                    + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_n_cols", "w_fill", "w_dcw",
+                                                       "c0u", "c0s", "n_seg"))
+                    + f" {len(img0['w_addr']):x} {len(img0['w_data']):x}\n")
+            for v in img0["w_addr"] + img0["w_data"]:
+                f.write(f"{v:x}\n")
+            for e, (img, _ops) in enumerate(c["windows"]):
+                f.write(f"W {img['i_sparse']:x} {img['i_n_cols']:x} {img['i_fill']:x} {img['i_dcw']:x} "
+                        f"{len(img['i_addr']):x} {len(img['i_data']):x}\n")
+                for v in img["i_addr"] + img["i_data"]:
+                    f.write(f"{v:x}\n")
+                local = [c["ref"][m][e] for m in range(m0)] + [0] * (32 - m0)
+                psum_in = [(wrap(rng_in.getrandbits(20)), wrap(rng_in.getrandbits(20)))
+                           for _ in range((m0 + 1) // 2)]
+                for a, b in psum_in:
+                    f.write(f"I {a & m20:x} {b & m20:x}\n")
+                for a, b, last in psum_output(local, m0, psum_in):
+                    f.write(f"O {a & m20:x} {b & m20:x} {int(last)}\n")
+            n_win += len(c["windows"])
+    return path, len(cases), n_win
+
+
 def _nz(rng):
     return rng.choice([v for v in range(-128, 128) if v])
 
@@ -323,3 +367,5 @@ if __name__ == "__main__":
     print(f"wrote {n_cases} cases / {n_ops} MAC beats -> {path}")
     path, n_rows, n_win, n_ops = write_conv1d_vectors(out)
     print(f"wrote {n_rows} conv rows / {n_win} windows / {n_ops} MAC beats -> {path}")
+    path, n_rows, n_win = write_pe_top_vectors(out)
+    print(f"wrote {n_rows} conv rows / {n_win} windows (with psum in/out) -> {path}")

@@ -106,10 +106,14 @@ rtl/
                             sideband 跟著 request 帶到輸出；空行不出 beat；含 dense mode。
     pe_control.v            PE 主控。Eyeriss v2 sparse PE 是 7 級 pipeline。
                             目前做到 stage 1–5：iact csc_decode → window 位置 p=k·C0U+r →
-                            weight csc_decode → mac_* 介面。stage 6–7 未做。
+                            weight csc_decode → mac_* 介面。
                             window 滑動 v1 = 每個 window 整批重寫 iact spad（同 OpenEye，2026-10-13 定），
                             之後升級成 paper 的「只換一個 segment」。
-    pe_top.v                整合上述 + mac_top
+    pe_psum.v               stage 6–7：psum 讀-加-寫（前一拍 forwarding、每列 valid bit 代替清零），
+                            乘法器目前是 placeholder（x*w），之後換 mac_top。
+                            輸出：M0 個 psum 兩個一組，out = 本地 + 下面 PE 傳來的 psum（輸出時才加）。
+    pe_top.v                整合 5 spad + pe_control + pe_psum；window FSM：RUN → DRAIN → OUT。
+                            spad 載入目前是直接的寫 port（PE 輸入介面未設計）
   cluster/
     glb.v                   cluster global buffer（Eyeriss v2 是 12 KB/cluster）
     glb_control.v           GLB 讀寫控制，分 iact / psum bank
@@ -129,6 +133,7 @@ tb/
   unit/                     單一 module 測試，檔名對應 rtl 的 module + _tb
   pe/                       PE 級：1D convolution（dense 版 + sparse 版）
                             pe_conv1d_tb.v：stage 1–5 + 行為 MAC，整列 conv1d 對 golden/conv.py
+                            pe_top_conv1d_tb.v：整個 PE（含 stage 6–7、psum_in/out），對 conv1d + psum_in
   cluster/                  cluster 級：一層 CONV
   top/                      系統級：完整 CONV layer + NoC 4 modes 驗證
 
@@ -141,6 +146,7 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   precision_pack.py         多精度 pack/unpack 參考
   spad.py                   5 個 spad 的行為模型 + 產生 testbench 向量
   pe_control.py             stage 1–5 的 MAC op 序列；自我檢查 = 累加結果等於 dense window psum
+  pe_psum.py                stage 6–7 + psum 輸出（local + psum_in）
   conv.py                   conv layer 級參考（dense + sparse + 各精度）
 
 sim/Makefile                各 testbench 的 iverilog target
