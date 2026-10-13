@@ -89,8 +89,8 @@ rtl/
       round.v               round-to-nearest-even（guard / round / sticky）
       fp16_pack.v           組回 FP16，處理 overflow→inf / underflow→0
     fp16_mult_top.v         串起 fp16/*，mantissa 部分呼叫 mult_16x16_dnc(MODE_W16)
-    mac_top.v               multiplier + accumulator。INT 走 INT32 accumulator，
-                            FP16 accumulator 用 FP16（Q2 已定，2026-10-13）
+    mac_top.v               multiplier + accumulator。INT 用 20b 二補數累加（Eyeriss v2 Fig. 17，
+                            2026-10-13 定），FP16 用 FP16 累加（Q2-c 已定）
   pe/
     spad_1r1w.v             通用 1R1W spad（同步讀 1 cycle、read-first、re=0 hold）。
                             iact_data / weight_data 是它的薄 wrapper，只定 DEPTH/WIDTH。
@@ -195,7 +195,7 @@ cd golden && python <module>.py
 
 | # | 問題 | 影響 |
 |---|---|---|
-| ~~Q2~~ | ~~FP16 accumulator 用 FP16 還是 FP32？~~ **已定：FP16**（2026-10-13）。psum 16b ≤ spad 20b，spad 不用改 | psum spad 寬度、`mac_top.v` |
+| ~~Q2-c~~ | ~~FP16 accumulator 用 FP16 還是 FP32？~~ **已定：FP16**（2026-10-13）。INT 也定為 20b。psum 16b/20b 都放得進 spad 20b | psum spad 寬度、`mac_top.v` |
 | Q3 | Precision switching 是 static per-layer 還是 dynamic per-cycle？ | PE control 複雜度、spad 寬度 |
 | Q4 | Scope fallback trigger（做不完時砍哪個） | 排程 |
 | Q5 | CSC 的 count field 在多精度下怎麼定義？ | `csc_decode.v`、spad 格式 |
