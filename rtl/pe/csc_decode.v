@@ -86,7 +86,10 @@ module csc_decode #(
     output wire                      out_last,
     output wire [LANES*ROW_W-1:0]    out_row,
     output wire [LANES*DATA_W-1:0]   out_data,
-    output wire [LANES-1:0]          out_gated
+    output wire [LANES-1:0]          out_gated,
+
+    // nothing accepted and not yet emitted (all three stages empty)
+    output wire                      idle
 );
 
     // ------------------------------------------------------------ stage A
@@ -214,6 +217,7 @@ module csc_decode #(
     assign out_col    = o_col;
     assign out_side   = o_side;
     assign out_last   = o_last;
+    assign idle       = !a_valid && !b_active && !o_valid;
 
 endmodule
 

@@ -63,6 +63,7 @@ module csc_decode_tb;
     logic [LANES*ROW_W-1:0]   out_row;
     logic [LANES*DATA_W-1:0]  out_data;
     logic [LANES-1:0]         out_gated;
+    logic                     idle;
 
     // SPad ports
     logic                       a_we, d_we;
@@ -280,6 +281,10 @@ module csc_decode_tb;
             if (out_enable) begin
                 n_err = n_err + 1;
                 $display("  case %0d: extra output beat after all expected beats", n_cases);
+            end
+            if (!idle && !timed_out) begin
+                n_err = n_err + 1;
+                $display("  case %0d: decoder not idle after all requests were served", n_cases);
             end
 
             if (mode == 0 && c_nbeat > 0) begin
