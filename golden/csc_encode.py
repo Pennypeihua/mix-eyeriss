@@ -8,26 +8,33 @@
 #   - data vector    : non-zero values, column-major
 #   - count vector   : per non-zero, # of zeros since the previous non-zero
 #                      *in the same column* (= run length, resets per column)
-#   - address vector : Fig. 16 lists the start of each column plus a final end
-#                      (8 columns -> 9 addresses). An all-zero column repeats
+#   - address vector : START address of each column in the data vector, plus a
+#                      final end (Fig. 16: 8 columns -> 9 addresses). Column c
+#                      is data[addr[c] : addr[c+1]]. An all-zero column repeats
 #                      the next start address.
-#                      Stored here END-ONLY (as OpenEye does): addr[c] = number
-#                      of data entries through the end of column c. Column c is
-#                      data[addr[c-1] : addr[c]] with addr[-1] taken as 0.
-#                      = Fig. 16's vector without its leading 0.
 #   - count = 4b, data = 8b, one count-data pair = one 12b data-SPad word.
+#   - iact and weight use the same run-length count. (OpenEye uses an absolute
+#     index for iacts instead; we do not follow that.)
+#   - SIMD = 2 weight words (§IV-B): 24b = two 12b pairs; a column with an odd
+#     number of non-zeros pads the second 12b of its last word with zero. The
+#     PE clock-gates the second MAC on an all-zero count-data pair.
+#   - Dense mode (§IV-A, end): address SPads unused, count fixed to 0
+#     -> csc_encode_columns(..., dense=True) stores every value with count 0.
 #
 # Not specified by the paper (this file's choice, revisit if needed):
-#   - Count overflow: a run of zeros > 15 is broken by a placeholder entry
-#     (data=0, count=15). The decoder needs no special case: it advances
-#     count+1 positions and writes a 0 into an already-zero slot.
-#     Trailing zeros at the end of a column need no entry at all.
+#   - Count overflow: same rule as the Eyeriss v1 RLC (JSSC 2017 §IV-B: run
+#     at its max, the next value is stored as-is and the run restarts), i.e. a
+#     placeholder entry (data=0, count=15) per 16 zeros. The decoder needs no
+#     special case. Trailing zeros at the end of a column need no entry.
 #   - 12b word layout {count[3:0], data[7:0]} (count in MSBs), see pack_word.
-#   - End-only address vector (see above). Open: the last end address of a
-#     full 16-entry iact data SPad is 16, which does not fit the 4b iact addr
-#     SPad word of Fig. 17.
-#   - iact and weight use the same run-length count (paper §IV-A). OpenEye
-#     uses an absolute index for iacts instead; we do not follow that.
+#     24b weight word: lane 0 (earlier entry) in [11:0], lane 1 in [23:12].
+#   - SPad images store only the column START addresses, not the final end:
+#     the last column ends at the data SPad fill count, which the PE knows from
+#     loading. Reason: a full 16-entry iact data SPad has end = 16, which does
+#     not fit the 4b iact addr word (Fig. 17: 9×4b). Same rule for weights so
+#     16 columns fit the 16-entry weight addr SPad.
+#     Constraint (mapper must guarantee, asserted below): every stored start
+#     address fits the addr word, i.e. no empty iact segment starts at 16.
 
 from dataclasses import dataclass, field
 
@@ -39,24 +46,25 @@ DATA_BITS = 8
 class CSC:
     data: list = field(default_factory=list)
     count: list = field(default_factory=list)
-    addr: list = field(default_factory=list)
+    addr: list = field(default_factory=lambda: [0])
 
     @property
     def n_cols(self) -> int:
-        return len(self.addr)
+        return len(self.addr) - 1
 
     def col_range(self, c: int):
-        return (self.addr[c - 1] if c else 0), self.addr[c]
+        return self.addr[c], self.addr[c + 1]
 
 
-def csc_encode_columns(cols, count_bits: int = COUNT_BITS) -> CSC:
-    """Encode a list of columns (each a list of ints). Columns may differ in length."""
+def csc_encode_columns(cols, count_bits: int = COUNT_BITS, dense: bool = False) -> CSC:
+    """Encode a list of columns (each a list of ints). Columns may differ in length.
+    dense=True: store every value (zeros too) with count 0."""
     max_count = (1 << count_bits) - 1
     out = CSC()
     for col in cols:
         run = 0
         for v in col:
-            if v == 0:
+            if v == 0 and not dense:
                 run += 1
                 continue
             while run > max_count:
@@ -71,12 +79,15 @@ def csc_encode_columns(cols, count_bits: int = COUNT_BITS) -> CSC:
     return out
 
 
-def csc_encode(mat, count_bits: int = COUNT_BITS) -> CSC:
+def csc_encode(mat, count_bits: int = COUNT_BITS, dense: bool = False) -> CSC:
     """Encode a row-major matrix (list of rows, M rows × N cols) column by column."""
     n_rows = len(mat)
     n_cols = len(mat[0]) if n_rows else 0
     cols = [[mat[r][c] for r in range(n_rows)] for c in range(n_cols)]
-    return csc_encode_columns(cols, count_bits)
+    return csc_encode_columns(cols, count_bits, dense)
+
+
+PAIR_BITS = COUNT_BITS + DATA_BITS
 
 
 def pack_word(data: int, count: int) -> int:
@@ -84,6 +95,44 @@ def pack_word(data: int, count: int) -> int:
     assert 0 <= count < 1 << COUNT_BITS
     assert -(1 << (DATA_BITS - 1)) <= data < 1 << DATA_BITS
     return (count << DATA_BITS) | (data & ((1 << DATA_BITS) - 1))
+
+
+# -----------------------------------------------------------------------------
+# SPad images (what is actually written into the PE scratchpads)
+#   starts : addr SPad contents, one START address per column (no final end)
+#   words  : data SPad contents
+#   fill   : # of data SPad words written = end of the last column
+# Sizes: Eyeriss v2 Fig. 17 / Table IV.
+# -----------------------------------------------------------------------------
+IACT_ADDR_DEPTH, IACT_ADDR_BITS, IACT_DATA_DEPTH = 9, 4, 16
+WGHT_ADDR_DEPTH, WGHT_ADDR_BITS, WGHT_DATA_DEPTH = 16, 7, 96
+SIMD = 2
+
+
+def _spad_image(csc: CSC, lanes: int, addr_depth: int, addr_bits: int, data_depth: int):
+    starts, words = [], []
+    for c in range(csc.n_cols):
+        lo, hi = csc.col_range(c)
+        pairs = [pack_word(csc.data[k], csc.count[k]) for k in range(lo, hi)]
+        pairs += [0] * (-len(pairs) % lanes)            # §IV-B zero padding
+        starts.append(len(words))
+        for w in range(0, len(pairs), lanes):
+            words.append(sum(p << (PAIR_BITS * i) for i, p in enumerate(pairs[w:w + lanes])))
+    assert len(starts) <= addr_depth, f"{len(starts)} columns > addr SPad depth {addr_depth}"
+    assert len(words) <= data_depth, f"{len(words)} words > data SPad depth {data_depth}"
+    assert all(s < 1 << addr_bits for s in starts), \
+        f"start address {max(starts)} does not fit {addr_bits}b addr word"
+    return starts, words, len(words)
+
+
+def iact_spad_image(csc: CSC):
+    """iact addr SPad (9×4b) + iact data SPad (16×12b)."""
+    return _spad_image(csc, 1, IACT_ADDR_DEPTH, IACT_ADDR_BITS, IACT_DATA_DEPTH)
+
+
+def weight_spad_image(csc: CSC):
+    """weight addr SPad (16×7b) + weight data SPad (96×24b, SIMD = 2), addresses in words."""
+    return _spad_image(csc, SIMD, WGHT_ADDR_DEPTH, WGHT_ADDR_BITS, WGHT_DATA_DEPTH)
 
 
 # -----------------------------------------------------------------------------
@@ -101,7 +150,7 @@ FIG16_MAT = [
 ]
 FIG16_DATA = [_a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l]
 FIG16_COUNT = [1, 0, 0, 0, 1, 2, 3, 1, 1, 0, 0, 0]
-FIG16_ADDR = [2, 5, 6, 6, 7, 9, 9, 12]   # Fig. 16 minus its leading 0
+FIG16_ADDR = [0, 2, 5, 6, 6, 7, 9, 9, 12]
 
 
 if __name__ == "__main__":
@@ -111,15 +160,39 @@ if __name__ == "__main__":
     assert enc.addr == FIG16_ADDR, enc.addr
     print("Fig. 16 example: PASS (1/1)")
 
+    # Fig. 16 as a SIMD-2 weight SPad image: per-column non-zeros 2,3,1,0,1,2,0,3
+    # -> padded to 2,4,2,0,2,2,0,4 pairs -> 1,2,1,0,1,1,0,2 words
+    starts, words, fill = weight_spad_image(enc)
+    assert starts == [0, 1, 3, 4, 4, 5, 6, 6] and fill == 8, (starts, fill)
+    assert words[2] == pack_word(_e, 1)              # column 1's last word: e + zero pad
+    assert words[0] == pack_word(_a, 1) | pack_word(_b, 0) << PAIR_BITS
+    print("Fig. 16 weight SPad image: PASS (1/1)")
+
     # count overflow: 20-row column, only the last element non-zero
     enc = csc_encode_columns([[0] * 19 + [5]])
-    assert enc.data == [0, 5] and enc.count == [15, 3] and enc.addr == [2], enc
+    assert enc.data == [0, 5] and enc.count == [15, 3] and enc.addr == [0, 2], enc
     print("count overflow: PASS (1/1)")
 
     # all-zero matrix
     enc = csc_encode([[0] * 5 for _ in range(4)])
-    assert enc.data == [] and enc.addr == [0] * 5
+    assert enc.data == [] and enc.addr == [0] * 6
     print("all-zero: PASS (1/1)")
+
+    # dense mode: zeros stored, count always 0
+    enc = csc_encode_columns([[3, 0, 0, 7]], dense=True)
+    assert enc.data == [3, 0, 0, 7] and enc.count == [0] * 4 and enc.addr == [0, 4]
+    print("dense mode: PASS (1/1)")
+
+    # iact constraint: full 16-entry data SPad followed by an empty segment
+    # would need start address 16 -> must be rejected
+    enc = csc_encode_columns([[1] * 16, [0, 0]])
+    try:
+        iact_spad_image(enc)
+        raise SystemExit("FAIL (start address 16 accepted)")
+    except AssertionError:
+        pass
+    assert iact_spad_image(csc_encode_columns([[0, 0], [1] * 16]))[0] == [0, 0]
+    print("iact start-address constraint: PASS (2/2)")
 
     assert pack_word(-1, 15) == 0xFFF and pack_word(0x12, 3) == 0x312
     print("pack_word: PASS (2/2)")

@@ -2,14 +2,19 @@
 # Python reference for CSC decoding (CSC -> dense). Format: see csc_encode.py.
 #
 # Decode rule per column c (Eyeriss v2 §IV-A):
-#   entries addr[c-1] .. addr[c]-1 belong to column c (addr[-1] = 0);
+#   entries addr[c] .. addr[c+1]-1 belong to column c;
 #   row position starts at -1, each entry advances it by count+1.
+# SPad images (csc_encode.iact_spad_image / weight_spad_image) are walked the
+# same way, word by word and lane by lane; column c ends at starts[c+1], the
+# last column at `fill`. An all-zero count-data pair (SIMD pad, or a real zero
+# in dense mode) still advances the row but is flagged `gated` (§IV-B).
 # This is the same walk csc_decode.v will do, so the RTL testbench can also
 # check the (row, col) sequence from csc_decode_walk, not only the final matrix.
 
 import random
 
-from csc_encode import CSC, csc_encode, csc_encode_columns, COUNT_BITS
+from csc_encode import (CSC, csc_encode, csc_encode_columns, COUNT_BITS, DATA_BITS,
+                        PAIR_BITS, SIMD, iact_spad_image, weight_spad_image)
 
 
 def csc_decode_walk(csc: CSC):
@@ -38,9 +43,43 @@ def csc_decode(csc: CSC, n_rows: int):
     return [[cols[c][r] for c in range(csc.n_cols)] for r in range(n_rows)]
 
 
+def _unpack_pair(p: int):
+    """12b pair -> (count, signed data)."""
+    data = p & ((1 << DATA_BITS) - 1)
+    if data >> (DATA_BITS - 1):
+        data -= 1 << DATA_BITS
+    return p >> DATA_BITS, data
+
+
+def spad_walk(starts, words, fill, lanes: int):
+    """Yield (col, lane, row, data, gated) per stored pair, in SPad read order.
+    This is the sequence csc_decode.v must produce."""
+    n = len(starts)
+    for c in range(n):
+        hi = starts[c + 1] if c + 1 < n else fill
+        row = -1
+        for w in range(starts[c], hi):
+            for lane in range(lanes):
+                count, data = _unpack_pair((words[w] >> (PAIR_BITS * lane)) & ((1 << PAIR_BITS) - 1))
+                row += count + 1
+                yield c, lane, row, data, (count == 0 and data == 0)
+
+
+def spad_decode_columns(starts, words, fill, lanes: int, col_len):
+    lens = [col_len] * len(starts) if isinstance(col_len, int) else list(col_len)
+    cols = [[0] * n for n in lens]
+    for c, _, row, data, gated in spad_walk(starts, words, fill, lanes):
+        if gated:
+            continue
+        assert row < lens[c], f"col {c}: row {row} out of range {lens[c]}"
+        cols[c][row] = data
+    return cols
+
+
 def check_csc_invariants(csc: CSC, count_bits: int = COUNT_BITS):
-    assert all(x <= y for x, y in zip([0] + csc.addr, csc.addr)), "addr not monotonic"
-    assert (csc.addr[-1] if csc.addr else 0) == len(csc.data) == len(csc.count)
+    assert csc.addr[0] == 0
+    assert all(x <= y for x, y in zip(csc.addr, csc.addr[1:])), "addr not monotonic"
+    assert csc.addr[-1] == len(csc.data) == len(csc.count)
     assert all(0 <= n < 1 << count_bits for n in csc.count)
     assert all(-128 <= v < 128 for v in csc.data)
 
@@ -86,3 +125,38 @@ if __name__ == "__main__":
     enc = csc_encode_columns(cols)
     assert csc_decode_columns(enc, [len(c) for c in cols]) == cols
     print("ragged columns: PASS (1/1)")
+
+    # SPad image round trips (sparse + dense), sized to Fig. 17 SPads.
+    # Cases that do not fit (too many words / start address overflow) are
+    # rejected by the image builder and counted separately.
+    def spad_round_trip(build, lanes, gen_shape, label):
+        n = errs = rejected = gated = 0
+        for dense in (False, True):
+            for sp in sparsities:
+                for _ in range(300):
+                    lens = gen_shape()
+                    cols = [[0 if rng.random() < sp else rng.choice([v for v in range(-128, 128) if v])
+                             for _ in range(L)] for L in lens]
+                    try:
+                        starts, words, fill = build(csc_encode_columns(cols, dense=dense))
+                    except AssertionError:
+                        rejected += 1
+                        continue
+                    n += 1
+                    gated += sum(g for *_, g in spad_walk(starts, words, fill, lanes))
+                    if spad_decode_columns(starts, words, fill, lanes, lens) != cols:
+                        errs += 1
+        print(f"{label} SPad round trip: {'PASS' if errs == 0 else 'FAIL'} "
+              f"({n - errs}/{n}, {rejected} rejected as not fitting, {gated} gated pairs)")
+
+    def iact_shape():                       # up to 9 segments, window <= 16 iacts
+        n_seg = rng.randint(1, 9)
+        cuts = sorted(rng.randint(0, rng.randint(1, 16)) for _ in range(n_seg - 1))
+        total = max(cuts + [0]) + rng.randint(0, 3)
+        return [b - a for a, b in zip([0] + cuts, cuts + [total])]
+
+    def weight_shape():                     # M0 <= 32 rows, <= 16 columns
+        return [rng.choice([1, 3, 4, 12, 16, 31, 32])] * rng.randint(1, 16)
+
+    spad_round_trip(iact_spad_image, 1, iact_shape, "iact")
+    spad_round_trip(weight_spad_image, SIMD, weight_shape, "weight")
