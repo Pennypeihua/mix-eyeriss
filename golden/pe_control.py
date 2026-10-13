@@ -31,6 +31,7 @@ from pathlib import Path
 
 from csc_encode import csc_encode_columns, iact_spad_image, weight_spad_image, SIMD
 from csc_decode import column_beats
+from conv import conv1d, wrap, rand_iact, rand_weight
 
 
 def pe_window_ops(segments, W, c0u, c0s, iact_dense=False, wght_dense=False):
@@ -62,9 +63,13 @@ def pe_window_ops(segments, W, c0u, c0s, iact_dense=False, wght_dense=False):
     return images, ops
 
 
-def psums_from_ops(ops, m0):
+def psums_from_ops(ops, m0, iact_signed=True):
+    """Accumulate the MAC op stream. The SPads hold raw 8b iacts; an unsigned
+    iact (iact_signed=False) is reinterpreted as 0..255 like the MAC would."""
     psum = [0] * m0
     for x, lanes in ops:
+        if not iact_signed:
+            x &= 0xFF
         for row, w, gated in lanes:
             if not gated:
                 psum[row] += x * w
@@ -83,6 +88,46 @@ def psums_dense(segments, W, c0u, c0s):
 #   <iact addr words> <iact data words> <weight addr words> <weight data words>
 #   <n_ops lines> iact(8b) then per lane: row weight(8b) gated
 # -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# One PE, one 1D convolution (RS dataflow): one filter row × one ifmap row.
+#   x: C0 × width iacts, W: M0 × C0 × S weights, stride U
+#   iact segment j = positions j*U .. j*U+U-1, all channels, r = u*C0 + c
+#   weight column p = s*C0 + c
+#   window e = segments e .. e + n_seg - 1, n_seg = ceil(S / U); it produces
+#   output column e (M0 psums). Sliding: before window e > 0, segment e-1 is
+#   dropped and segment e + n_seg - 1 is loaded (loads[e]).
+# The SPad image here is rebuilt per window from that window's segments;
+# how the RTL replaces one segment in place is still open.
+# -----------------------------------------------------------------------------
+def row_segments(x, u):
+    c0, width = len(x), len(x[0])
+    n = math.ceil(width / u)
+    return [[x[c][j * u + k] if j * u + k < width else 0
+             for k in range(u) for c in range(c0)] for j in range(n)]
+
+
+def weight_matrix(W):
+    """M0 × C0 × S -> M0 × (C0·S), column p = s*C0 + c."""
+    c0, s = len(W[0]), len(W[0][0])
+    return [[W[m][p % c0][p // c0] for p in range(c0 * s)] for m in range(len(W))]
+
+
+def pe_conv1d(x, W, u, iact_dense=False, wght_dense=False):
+    """Returns (windows, loads): windows[e] = (images, ops) of window e,
+    loads[e] = segment indices written into the iact SPad before window e."""
+    c0, s = len(x), len(W[0][0])
+    E = (len(x[0]) - s) // u + 1
+    n_seg = math.ceil(s / u)
+    segs = row_segments(x, u)
+    segs += [[0] * (c0 * u)] * max(0, E - 1 + n_seg - len(segs))
+    Wm = weight_matrix(W)
+    windows, loads = [], []
+    for e in range(E):
+        loads.append(list(range(n_seg)) if e == 0 else [e + n_seg - 1])
+        windows.append(pe_window_ops(segs[e:e + n_seg], Wm, c0 * u, c0 * s, iact_dense, wght_dense))
+    return windows, loads
+
+
 def _nz(rng):
     return rng.choice([v for v in range(-128, 128) if v])
 
@@ -168,6 +213,33 @@ if __name__ == "__main__":
             assert psums_from_ops(ops, m0) == psums_dense(segs, W, c0u, c0s)
             n += 1
     print(f"op stream == dense window psums: PASS ({n}/{n})")
+
+    # self-test: windowed PE schedule == conv1d reference (20b wrapped),
+    # signed and unsigned iacts, sparse and dense SPads
+    n = rejected = 0
+    for _ in range(1500):
+        c0, u = rng.randint(1, 4), rng.randint(1, 4)
+        s = rng.randint(1, 16 // c0)
+        if math.ceil(s / u) > 9:
+            continue
+        m0, width = rng.randint(1, 32), s + u * rng.randint(0, 6)
+        signed = bool(rng.getrandbits(1))
+        sp = rng.choice([0.0, 0.4, 0.8])
+        x = rand_iact(rng, (c0, width), sp, signed)
+        W = rand_weight(rng, (m0, c0, s), sp)
+        ref = conv1d(x, W, u)
+        try:
+            windows, loads = pe_conv1d(x, W, u, iact_dense=rng.random() < 0.3,
+                                       wght_dense=rng.random() < 0.3)
+        except AssertionError:          # window does not fit the SPads
+            rejected += 1
+            continue
+        for e, (_, ops) in enumerate(windows):
+            got = [wrap(v) for v in psums_from_ops(ops, m0, signed)]
+            assert got == [ref[m][e] for m in range(m0)], (e, got)
+        assert sum(len(l) for l in loads) == len(windows) - 1 + math.ceil(s / u)
+        n += 1
+    print(f"PE 1D conv (windowed) == conv1d: PASS ({n}/{n}, {rejected} rejected as not fitting)")
 
     out = Path(__file__).resolve().parent.parent / "build"
     out.mkdir(exist_ok=True)

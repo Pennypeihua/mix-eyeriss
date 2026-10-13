@@ -1,0 +1,116 @@
+# conv.py
+# Conv-layer reference models, written directly from the definition (no CSC,
+# no windows, no SPads) so PE / cluster testbenches have an independent answer.
+#
+# Eyeriss v2 §II (also docs/plan-v0.5.md §3.3):
+#   - iact and weight are 8b fixed point; iact can be configured signed or
+#     unsigned (ReLU outputs), weight is taken as signed (Q2-b, not settled)
+#   - psums accumulate in 20b (two's complement wrap modelled by wrap())
+#
+# conv1d : one PE's work in the RS dataflow -- one filter row against one
+#          ifmap row, C0 input channels, M0 output channels, stride U
+#            out[m][e] = sum_{c,s} W[m][c][s] * x[c][e*U + s]
+# conv2d : one layer (no padding), = sum over filter rows of conv1d; used by
+#          the cluster-level testbenches later
+#
+# INT8 only for now; INT4 / INT2 / FP16 references come with Q5 / Q6.
+
+import random
+
+PSUM_BITS = 20
+
+
+def wrap(v: int, bits: int = PSUM_BITS) -> int:
+    """Two's complement wrap to `bits` (what a bits-wide accumulator holds)."""
+    v &= (1 << bits) - 1
+    return v - (1 << bits) if v >> (bits - 1) else v
+
+
+def out_width(width: int, s: int, u: int) -> int:
+    return (width - s) // u + 1
+
+
+def conv1d(x, W, u: int, bits: int = PSUM_BITS):
+    """x: C0 × width iacts, W: M0 × C0 × S weights. Returns M0 × E psums.
+    Accumulation wraps at `bits` after every add, like the hardware."""
+    c0, width = len(x), len(x[0])
+    m0, s = len(W), len(W[0][0])
+    assert all(len(W[m]) == c0 for m in range(m0))
+    E = out_width(width, s, u)
+    out = [[0] * E for _ in range(m0)]
+    for m in range(m0):
+        for e in range(E):
+            acc = 0
+            for c in range(c0):
+                for k in range(s):
+                    acc = wrap(acc + W[m][c][k] * x[c][e * u + k], bits)
+            out[m][e] = acc
+    return out
+
+
+def conv2d(x, W, u: int, bits: int = PSUM_BITS):
+    """x: C × H × Wd, W: M × C × R × S. No padding. Returns M × F × E."""
+    C, H, Wd = len(x), len(x[0]), len(x[0][0])
+    M, R, S = len(W), len(W[0][0]), len(W[0][0][0])
+    F, E = out_width(H, R, u), out_width(Wd, S, u)
+    out = [[[0] * E for _ in range(F)] for _ in range(M)]
+    for m in range(M):
+        for f in range(F):
+            for e in range(E):
+                acc = 0
+                for c in range(C):
+                    for r in range(R):
+                        for k in range(S):
+                            acc = wrap(acc + W[m][c][r][k] * x[c][f * u + r][e * u + k], bits)
+                out[m][f][e] = acc
+    return out
+
+
+def rand_iact(rng, shape, sparsity: float, signed: bool):
+    """Nested list of 8b iacts; zero with probability `sparsity`."""
+    if len(shape) == 1:
+        lo, hi = (-128, 127) if signed else (1, 255)
+        return [0 if rng.random() < sparsity else (rng.choice([v for v in range(lo, hi + 1) if v]))
+                for _ in range(shape[0])]
+    return [rand_iact(rng, shape[1:], sparsity, signed) for _ in range(shape[0])]
+
+
+def rand_weight(rng, shape, sparsity: float):
+    """Nested list of signed 8b weights; zero with probability `sparsity`."""
+    return rand_iact(rng, shape, sparsity, signed=True)
+
+
+if __name__ == "__main__":
+    rng = random.Random(0)
+
+    # 1. hand-checked conv1d: C0=1, M0=1, S=3, U=1
+    assert conv1d([[1, 2, 3, 4]], [[[1, 0, -1]]], 1) == [[-2, -2]]
+    # stride 2, two channels, two filters
+    assert conv1d([[1, 2, 3, 4, 5], [1, 1, 1, 1, 1]], [[[1, 1, 1], [0, 0, 0]],
+                                                         [[0, 0, 0], [2, 2, 2]]], 2) == [[6, 12], [6, 6]]
+    print("conv1d hand cases: PASS (2/2)")
+
+    # 2. 20b wrap: 255 * 127 * 40 = 1 295 400 > 2^19 - 1 = 524 287 -> wraps
+    acc = conv1d([[255] * 40], [[[127] * 40]], 1)[0][0]
+    assert acc == wrap(255 * 127 * 40) and acc != 255 * 127 * 40
+    print("20b wrap: PASS (1/1)")
+
+    # 3. conv2d == sum over filter rows of conv1d (the RS decomposition)
+    n = 0
+    for _ in range(200):
+        C, M, R, S, u = rng.randint(1, 3), rng.randint(1, 4), rng.randint(1, 3), rng.randint(1, 4), rng.randint(1, 2)
+        H, Wd = R + u * rng.randint(0, 3), S + u * rng.randint(0, 4)
+        x = rand_iact(rng, (C, H, Wd), 0.4, signed=bool(rng.getrandbits(1)))
+        W = rand_weight(rng, (M, C, R, S), 0.4)
+        ref = conv2d(x, W, u, bits=64)
+        F, E = out_width(H, R, u), out_width(Wd, S, u)
+        for m in range(M):
+            for f in range(F):
+                row_sum = [0] * E
+                for r in range(R):
+                    part = conv1d([x[c][f * u + r] for c in range(C)],
+                                  [[W[m][c][r] for c in range(C)]], u, bits=64)[0]
+                    row_sum = [a + b for a, b in zip(row_sum, part)]
+                assert row_sum == ref[m][f], (m, f)
+        n += 1
+    print(f"conv2d == sum of conv1d rows: PASS ({n}/{n})")
