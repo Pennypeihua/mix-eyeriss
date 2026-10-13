@@ -306,7 +306,6 @@ Static per-layer（本專題預設，Section 3）vs dynamic per-cycle？請確�
 - (b) 跳過 real hardware bring-up，停在 post-impl simulation
 - (c) HM-NoC mode 縮回 broadcast + unicast
 - (d) Sparse CSC 保留但只做 iact，weight 保持 dense
-- (e) Precision 縮：先放棄 INT2，保 INT4/INT8/FP16
 - (f) 其他
 
 ### Q5 (**v0.3 新增**): CSC × multi-precision 的 count field 設計？

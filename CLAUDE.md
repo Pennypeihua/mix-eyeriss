@@ -91,11 +91,11 @@ rtl/
                             FP16 accumulator 精度未定（見 Q2）
   pe/
     spad_1r1w.v             通用 1R1W spad（同步讀 1 cycle、read-first、re=0 hold）。
-                            下面 4 個 data/addr spad 都是它的薄 wrapper，只定 DEPTH/WIDTH。
+                            iact_addr / iact_data / weight_data 是它的薄 wrapper，只定 DEPTH/WIDTH。
     spad_iact_data.v        input activation data spad
     spad_iact_addr.v        CSC address vector spad（sparse 用）
     spad_weight_data.v      weight data spad
-    spad_weight_addr.v      CSC address vector spad（sparse 用）
+    spad_weight_addr.v      CSC address vector spad（sparse 用），2R1W：同一拍讀 addr[c]、addr[c+1]
     spad_psum.v             partial sum spad，2R2W（SIMD=2，Eyeriss v2 §IV-B）
     precision_packer.v      spad entry ↔ MAC operand 的 bit slicing（多精度 pack/unpack）
     csc_decode.v            CSC 解碼 + zero-skip FSM

@@ -2,10 +2,11 @@
 `timescale 1ns / 1ps
 
 // -----------------------------------------------------------------------------
-// spad_1r1w_tb : checks the four 1R1W PE scratchpads against golden/spad.py
+// spad_1r1w_tb : checks the three 1R1W PE scratchpads against golden/spad.py
 //
 // Pick the DUT at compile time with one of:
-//   -DSPAD_IACT_ADDR  -DSPAD_IACT_DATA  -DSPAD_WEIGHT_ADDR  -DSPAD_WEIGHT_DATA
+//   -DSPAD_IACT_ADDR  -DSPAD_IACT_DATA  -DSPAD_WEIGHT_DATA
+// (spad_weight_addr is 2R1W: see spad_weight_addr_tb.v)
 //
 // Vector file (one line per clock, hex):
 //   <we> <waddr> <wdata> <re> <raddr> <valid> <exp_rdata>
@@ -21,9 +22,6 @@ module spad_1r1w_tb;
 `elsif SPAD_IACT_DATA
     localparam DEPTH = 16, WIDTH = 12;
     localparam string NAME = "iact_data";
-`elsif SPAD_WEIGHT_ADDR
-    localparam DEPTH = 16, WIDTH = 7;
-    localparam string NAME = "weight_addr";
 `elsif SPAD_WEIGHT_DATA
     localparam DEPTH = 96, WIDTH = 24;
     localparam string NAME = "weight_data";
@@ -47,8 +45,6 @@ module spad_1r1w_tb;
     spad_iact_addr   dut (.*);
 `elsif SPAD_IACT_DATA
     spad_iact_data   dut (.*);
-`elsif SPAD_WEIGHT_ADDR
-    spad_weight_addr dut (.*);
 `elsif SPAD_WEIGHT_DATA
     spad_weight_data dut (.*);
 `endif
