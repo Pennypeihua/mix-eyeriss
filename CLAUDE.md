@@ -72,6 +72,8 @@ NCKU 電機系大學部專題（senior project）。目標：
 
 ```
 rtl/
+  include/
+    defines.vh              共用常數：MAC mode 編碼、COUNT_W/DATA_W/PAIR_W、SIMD、PSUM_W、ROW_W
   mac/
     mult_2x2.v              2b×2b unsigned multiplier，4-bit 輸出。整個設計的 primitive。
                             帶 (* use_dsp="no" *)。已完成。
@@ -88,7 +90,7 @@ rtl/
       fp16_pack.v           組回 FP16，處理 overflow→inf / underflow→0
     fp16_mult_top.v         串起 fp16/*，mantissa 部分呼叫 mult_16x16_dnc(MODE_W16)
     mac_top.v               multiplier + accumulator。INT 走 INT32 accumulator，
-                            FP16 accumulator 精度未定（見 Q2）
+                            FP16 accumulator 用 FP16（Q2 已定，2026-10-13）
   pe/
     spad_1r1w.v             通用 1R1W spad（同步讀 1 cycle、read-first、re=0 hold）。
                             iact_data / weight_data 是它的薄 wrapper，只定 DEPTH/WIDTH。
@@ -102,7 +104,9 @@ rtl/
     csc_decode.v            CSC 解碼：一個 request 讀一行，每拍吐一個 data word（row/data/gated）。
                             iact（LANES=1）與 weight（LANES=2）共用；enable/ready 握手；
                             sideband 跟著 request 帶到輸出；空行不出 beat；含 dense mode。
-    pe_control.v            PE 主控。Eyeriss v2 sparse PE 是 7 級 pipeline
+    pe_control.v            PE 主控。Eyeriss v2 sparse PE 是 7 級 pipeline。
+                            目前做到 stage 1–5：iact csc_decode → window 位置 p=k·C0U+r →
+                            weight csc_decode → mac_* 介面。window 滑動、stage 6–7 未做。
     pe_top.v                整合上述 + mac_top
   cluster/
     glb.v                   cluster global buffer（Eyeriss v2 是 12 KB/cluster）
@@ -133,6 +137,7 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   csc_decode.py             CSC → dense（驗證用）
   precision_pack.py         多精度 pack/unpack 參考
   spad.py                   5 個 spad 的行為模型 + 產生 testbench 向量
+  pe_control.py             stage 1–5 的 MAC op 序列；自我檢查 = 累加結果等於 dense window psum
   conv.py                   conv layer 級參考（dense + sparse + 各精度）
 
 sim/Makefile                各 testbench 的 iverilog target
@@ -177,6 +182,8 @@ vvp build/<name>_tb
 cd golden && python <module>.py
 ```
 
+有 `` `include "defines.vh" `` 的檔案要加 `-I rtl/include`。
+
 **必須加 `-g2012`** —— 用到 SystemVerilog 的 unpacked array of nets（`wire [3:0] pp [0:7][0:7]`）。
 
 **Vivado 還沒設定**：target FPGA part 尚未決定（影響 DSP48E1 vs DSP48E2、BRAM 配置）。
@@ -188,7 +195,7 @@ cd golden && python <module>.py
 
 | # | 問題 | 影響 |
 |---|---|---|
-| Q2 | FP16 accumulator 用 FP16 還是 FP32？ | psum spad 寬度、`mac_top.v` |
+| ~~Q2~~ | ~~FP16 accumulator 用 FP16 還是 FP32？~~ **已定：FP16**（2026-10-13）。psum 16b ≤ spad 20b，spad 不用改 | psum spad 寬度、`mac_top.v` |
 | Q3 | Precision switching 是 static per-layer 還是 dynamic per-cycle？ | PE control 複雜度、spad 寬度 |
 | Q4 | Scope fallback trigger（做不完時砍哪個） | 排程 |
 | Q5 | CSC 的 count field 在多精度下怎麼定義？ | `csc_decode.v`、spad 格式 |
