@@ -106,7 +106,9 @@ rtl/
                             sideband 跟著 request 帶到輸出；空行不出 beat；含 dense mode。
     pe_control.v            PE 主控。Eyeriss v2 sparse PE 是 7 級 pipeline。
                             目前做到 stage 1–5：iact csc_decode → window 位置 p=k·C0U+r →
-                            weight csc_decode → mac_* 介面。window 滑動、stage 6–7 未做。
+                            weight csc_decode → mac_* 介面。stage 6–7 未做。
+                            window 滑動 v1 = 每個 window 整批重寫 iact spad（同 OpenEye，2026-10-13 定），
+                            之後升級成 paper 的「只換一個 segment」。
     pe_top.v                整合上述 + mac_top
   cluster/
     glb.v                   cluster global buffer（Eyeriss v2 是 12 KB/cluster）
@@ -126,6 +128,7 @@ rtl/
 tb/
   unit/                     單一 module 測試，檔名對應 rtl 的 module + _tb
   pe/                       PE 級：1D convolution（dense 版 + sparse 版）
+                            pe_conv1d_tb.v：stage 1–5 + 行為 MAC，整列 conv1d 對 golden/conv.py
   cluster/                  cluster 級：一層 CONV
   top/                      系統級：完整 CONV layer + NoC 4 modes 驗證
 

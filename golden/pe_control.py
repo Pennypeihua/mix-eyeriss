@@ -94,10 +94,13 @@ def psums_dense(segments, W, c0u, c0s):
 #   iact segment j = positions j*U .. j*U+U-1, all channels, r = u*C0 + c
 #   weight column p = s*C0 + c
 #   window e = segments e .. e + n_seg - 1, n_seg = ceil(S / U); it produces
-#   output column e (M0 psums). Sliding: before window e > 0, segment e-1 is
-#   dropped and segment e + n_seg - 1 is loaded (loads[e]).
-# The SPad image here is rebuilt per window from that window's segments;
-# how the RTL replaces one segment in place is still open.
+#   output column e (M0 psums).
+# Window sliding in the RTL (decided 2026-10-13):
+#   v1 = full reload, like OpenEye: before every window the whole iact SPad
+#        is rewritten with that window's segments (images below); weights are
+#        loaded once per row.
+#   later = in-place replacement of one segment (paper §IV-A); loads[e] lists
+#        the segment that would be written before window e in that scheme.
 # -----------------------------------------------------------------------------
 def row_segments(x, u):
     c0, width = len(x), len(x[0])
@@ -126,6 +129,79 @@ def pe_conv1d(x, W, u, iact_dense=False, wght_dense=False):
         loads.append(list(range(n_seg)) if e == 0 else [e + n_seg - 1])
         windows.append(pe_window_ops(segs[e:e + n_seg], Wm, c0 * u, c0 * s, iact_dense, wght_dense))
     return windows, loads
+
+
+# -----------------------------------------------------------------------------
+# PE 1D-conv vectors for tb/pe/pe_conv1d_tb.v (v1 = full iact reload per window)
+#   R <c0> <u> <s> <m0> <E> <iact_signed> <w_sparse> <w_n_cols> <w_fill> <w_dcw>
+#     <c0u> <c0s> <n_seg> <n_waddr> <n_wdata>
+#   <weight addr words> <weight data words>
+#   per window:
+#   W <i_sparse> <i_n_cols> <i_fill> <i_dcw> <n_iaddr> <n_idata> <n_ops>
+#   <iact addr words> <iact data words>
+#   <n_ops lines>  iact(8b) then per lane: row weight(8b) gated
+#   P <M0 psums, 20b two's complement, hex>
+# -----------------------------------------------------------------------------
+def gen_conv1d_cases(rng, n_random=150):
+    cases = []
+
+    def add(x, W, u, signed, idn, wdn):
+        try:
+            windows, _ = pe_conv1d(x, W, u, idn, wdn)
+        except AssertionError:
+            return
+        ref = conv1d(x, W, u)
+        m0 = len(W)
+        for e, (_, ops) in enumerate(windows):
+            assert [wrap(v) for v in psums_from_ops(ops, m0, signed)] == [ref[m][e] for m in range(m0)]
+        cases.append(dict(x=x, W=W, u=u, signed=signed, windows=windows, ref=ref))
+
+    # directed: AlexNet CONV1 filter row (S=11, U=4; Eyeriss v2 Table III gives
+    # C0=1, M0=12 for CONV1), unsigned iacts
+    add(rand_iact(rng, (1, 11 + 4 * 6), 0.3, False), rand_weight(rng, (12, 1, 11), 0.5), 4, False, False, False)
+    # CONV3-like S=3, U=1, signed
+    add(rand_iact(rng, (4, 12), 0.5, True), rand_weight(rng, (32, 4, 3), 0.6), 1, True, False, False)
+    for i in range(n_random):
+        c0, u = rng.randint(1, 4), rng.randint(1, 4)
+        s = rng.randint(1, 16 // c0)
+        if math.ceil(s / u) > 9:
+            continue
+        m0, width = rng.randint(1, 32), s + u * rng.randint(0, 5)
+        signed = bool(rng.getrandbits(1))
+        sp = rng.choice([0.0, 0.3, 0.6, 0.9])
+        add(rand_iact(rng, (c0, width), sp, signed), rand_weight(rng, (m0, c0, s), sp), u, signed,
+            i % 4 == 2, i % 4 == 3)
+    return cases
+
+
+def write_conv1d_vectors(out_dir, seed=0):
+    rng = random.Random(seed)
+    cases = gen_conv1d_cases(rng)
+    path = Path(out_dir) / "pe_conv1d_vectors.hex"
+    n_win = n_ops = 0
+    with path.open("w") as f:
+        for c in cases:
+            img0 = c["windows"][0][0]
+            m0, c0, s = len(c["W"]), len(c["x"]), len(c["W"][0][0])
+            f.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
+                    + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_n_cols", "w_fill", "w_dcw",
+                                                       "c0u", "c0s", "n_seg"))
+                    + f" {len(img0['w_addr']):x} {len(img0['w_data']):x}\n")
+            for v in img0["w_addr"] + img0["w_data"]:
+                f.write(f"{v:x}\n")
+            for e, (img, ops) in enumerate(c["windows"]):
+                assert img["w_data"] == img0["w_data"] and img["w_addr"] == img0["w_addr"]
+                f.write(f"W {img['i_sparse']:x} {img['i_n_cols']:x} {img['i_fill']:x} {img['i_dcw']:x} "
+                        f"{len(img['i_addr']):x} {len(img['i_data']):x} {len(ops):x}\n")
+                for v in img["i_addr"] + img["i_data"]:
+                    f.write(f"{v:x}\n")
+                for x, lanes in ops:
+                    f.write(f"{x & 0xFF:x} " + " ".join(
+                        f"{row:x} {w & 0xFF:x} {int(g)}" for row, w, g in lanes) + "\n")
+                f.write("P " + " ".join(f"{c['ref'][m][e] & 0xFFFFF:x}" for m in range(m0)) + "\n")
+                n_ops += len(ops)
+            n_win += len(c["windows"])
+    return path, len(cases), n_win, n_ops
 
 
 def _nz(rng):
@@ -245,3 +321,5 @@ if __name__ == "__main__":
     out.mkdir(exist_ok=True)
     path, n_cases, n_ops = write_rtl_vectors(out)
     print(f"wrote {n_cases} cases / {n_ops} MAC beats -> {path}")
+    path, n_rows, n_win, n_ops = write_conv1d_vectors(out)
+    print(f"wrote {n_rows} conv rows / {n_win} windows / {n_ops} MAC beats -> {path}")
