@@ -2,8 +2,9 @@
 `timescale 1ns / 1ps
 
 // -----------------------------------------------------------------------------
-// spad_iact_addr : 9 × 4b, iact address vector (CSC end addresses)
-// Size: Eyeriss v2 Fig. 17 / Table IV. Behaviour: see spad_1r1w.v.
+// spad_iact_addr : 9 × 4b, iact address vector (CSC column start addresses; the last
+// column ends at the data SPad fill count, see golden/csc_encode.py)
+// Size: Eyeriss v2 Fig. 17 / Table IV. 2R1W, behaviour: see spad_2r1w.v.
 // -----------------------------------------------------------------------------
 
 module spad_iact_addr #(
@@ -15,13 +16,17 @@ module spad_iact_addr #(
     input  wire             we,
     input  wire [AW-1:0]    waddr,
     input  wire [WIDTH-1:0] wdata,
-    input  wire             re,
-    input  wire [AW-1:0]    raddr,
-    output wire [WIDTH-1:0] rdata
+    input  wire             re0,
+    input  wire [AW-1:0]    raddr0,
+    output wire [WIDTH-1:0] rdata0,
+    input  wire             re1,
+    input  wire [AW-1:0]    raddr1,
+    output wire [WIDTH-1:0] rdata1
 );
-    spad_1r1w #(.DEPTH(DEPTH), .WIDTH(WIDTH)) u_spad (
+    spad_2r1w #(.DEPTH(DEPTH), .WIDTH(WIDTH)) u_spad (
         .clk(clk), .we(we), .waddr(waddr), .wdata(wdata),
-        .re(re), .raddr(raddr), .rdata(rdata)
+        .re0(re0), .raddr0(raddr0), .rdata0(rdata0),
+        .re1(re1), .raddr1(raddr1), .rdata1(rdata1)
     );
 endmodule
 

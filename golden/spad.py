@@ -4,7 +4,7 @@
 # Sizes: Eyeriss v2 Fig. 17 + Table IV (baseline, INT8, SIMD = 2):
 #   iact addr 9×4b, iact data 16×12b, weight addr 16×7b, weight data 96×24b,
 #   psum 32×20b with 2 read + 2 write ports (§IV-B: two psums updated per cycle).
-#   weight addr has 2 read ports (this project's choice, not in the paper): the
+#   iact addr + weight addr have 2 read ports (this project's choice, not in the paper): the
 #   decoder reads a column's start (addr[c]) and the next start (addr[c+1]) in
 #   the same cycle, so jumping to a random weight column costs no bubble.
 #
@@ -16,8 +16,8 @@
 #     returns the OLD value
 #   - re = 0 -> rdata holds its previous value
 #   - no reset on the array; contents are undefined until written
-#   - each port is independent (1R1W: iact addr/data, weight data;
-#     2R1W: weight addr; 2R2W: psum)
+#   - each port is independent (1R1W: iact data, weight data;
+#     2R1W: iact addr, weight addr; 2R2W: psum)
 #   - two write ports to the same address in the same cycle is illegal
 #     (control must never do it; vectors never contain it)
 
@@ -26,7 +26,7 @@ from pathlib import Path
 
 # name -> (depth, width, n_read, n_write)
 SPADS = {
-    "iact_addr":   (9,  4,  1, 1),
+    "iact_addr":   (9,  4,  2, 1),
     "iact_data":   (16, 12, 1, 1),
     "weight_addr": (16, 7,  2, 1),
     "weight_data": (96, 24, 1, 1),
