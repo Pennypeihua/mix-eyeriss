@@ -8,10 +8,14 @@
 # same way, word by word and lane by lane; column c ends at starts[c+1], the
 # last column at `fill`. An all-zero count-data pair (SIMD pad, or a real zero
 # in dense mode) still advances the row but is flagged `gated` (§IV-B).
-# This is the same walk csc_decode.v will do, so the RTL testbench can also
-# check the (row, col) sequence from csc_decode_walk, not only the final matrix.
+#
+# csc_decode.v reference: column_beats() gives, for one column request, the
+# exact beat sequence the RTL must emit (one beat = one data-SPad word = LANES
+# pairs, `last` on the column's final word, nothing at all for an empty
+# column). write_rtl_vectors() dumps test cases for tb/unit/csc_decode_tb.v.
 
 import random
+from pathlib import Path
 
 from csc_encode import (CSC, csc_encode, csc_encode_columns, COUNT_BITS, DATA_BITS,
                         PAIR_BITS, SIMD, iact_spad_image, weight_spad_image)
@@ -51,18 +55,35 @@ def _unpack_pair(p: int):
     return p >> DATA_BITS, data
 
 
+def column_range(starts, fill, c, dense_col_words=None):
+    """Word range [lo, hi) of column c. Sparse: starts[c] .. starts[c+1] (or
+    fill for the last column). Dense: address SPad unused, c * col_words."""
+    if dense_col_words is not None:
+        return c * dense_col_words, (c + 1) * dense_col_words
+    return starts[c], (starts[c + 1] if c + 1 < len(starts) else fill)
+
+
+def column_beats(starts, words, fill, lanes: int, c, dense_col_words=None):
+    """Beats csc_decode.v emits for one request of column c:
+    list of (last, [(row, data, gated) per lane]). Empty column -> []."""
+    lo, hi = column_range(starts, fill, c, dense_col_words)
+    row, beats = -1, []
+    for w in range(lo, hi):
+        lanes_out = []
+        for lane in range(lanes):
+            count, data = _unpack_pair((words[w] >> (PAIR_BITS * lane)) & ((1 << PAIR_BITS) - 1))
+            row += count + 1
+            lanes_out.append((row, data, count == 0 and data == 0))
+        beats.append((w == hi - 1, lanes_out))
+    return beats
+
+
 def spad_walk(starts, words, fill, lanes: int):
-    """Yield (col, lane, row, data, gated) per stored pair, in SPad read order.
-    This is the sequence csc_decode.v must produce."""
-    n = len(starts)
-    for c in range(n):
-        hi = starts[c + 1] if c + 1 < n else fill
-        row = -1
-        for w in range(starts[c], hi):
-            for lane in range(lanes):
-                count, data = _unpack_pair((words[w] >> (PAIR_BITS * lane)) & ((1 << PAIR_BITS) - 1))
-                row += count + 1
-                yield c, lane, row, data, (count == 0 and data == 0)
+    """Yield (col, lane, row, data, gated) per stored pair, in SPad read order."""
+    for c in range(len(starts)):
+        for _, lanes_out in column_beats(starts, words, fill, lanes, c):
+            for lane, (row, data, gated) in enumerate(lanes_out):
+                yield c, lane, row, data, gated
 
 
 def spad_decode_columns(starts, words, fill, lanes: int, col_len):
@@ -74,6 +95,108 @@ def spad_decode_columns(starts, words, fill, lanes: int, col_len):
         assert row < lens[c], f"col {c}: row {row} out of range {lens[c]}"
         cols[c][row] = data
     return cols
+
+
+# -----------------------------------------------------------------------------
+# RTL test vectors for tb/unit/csc_decode_tb.v
+#
+# File = sequence of test cases. Per case, hex, one item per line:
+#   C <sparse_en> <n_cols> <fill> <dense_col_words> <n_addr> <n_data> <n_req> <n_beat>
+#   <n_addr lines>  addr SPad words (column start addresses)
+#   <n_data lines>  data SPad words
+#   <n_req lines>   <col> <side>
+#   <n_beat lines>  <col> <side> <last> then per lane: <row> <data(8b)> <gated>
+# -----------------------------------------------------------------------------
+SIDE_BITS = 12
+
+
+def _rand_cols(rng, lens, sp):
+    return [[0 if rng.random() < sp else rng.choice([v for v in range(-128, 128) if v])
+             for _ in range(L)] for L in lens]
+
+
+def _case(rng, build, lanes, cols, dense, reqs=None):
+    """Build one case from explicit columns; None if it does not fit the SPads."""
+    try:
+        starts, words, fill = build(csc_encode_columns(cols, dense=dense))
+    except AssertionError:
+        return None
+    n_cols = len(starts)
+    dcw = None
+    if dense:
+        dcw = fill // n_cols
+        assert all(starts[c] == c * dcw for c in range(n_cols))
+    if reqs is None:
+        reqs = list(range(n_cols)) + [rng.randrange(n_cols) for _ in range(rng.randint(0, 24))]
+    reqs = [(c, rng.getrandbits(SIDE_BITS)) for c in reqs]
+    beats = []
+    for c, side in reqs:
+        for last, lanes_out in column_beats(starts, words, fill, lanes, c, dcw):
+            beats.append((c, side, last, lanes_out))
+    return dict(sparse=int(not dense), n_cols=n_cols, fill=fill, dcw=dcw or 0,
+                addr=[] if dense else starts, data=words, reqs=reqs, beats=beats)
+
+
+def gen_decode_cases(kind: str, rng, n_random=400):
+    if kind == "iact":
+        build, lanes, max_cols, max_rows = iact_spad_image, 1, 9, 16
+    else:
+        build, lanes, max_cols, max_rows = weight_spad_image, SIMD, 16, 32
+    cases = []
+
+    def add(c):
+        if c is not None:
+            cases.append(c)
+
+    # directed
+    if kind == "weight":
+        from csc_encode import FIG16_MAT
+        cols = [[FIG16_MAT[r][c] for r in range(4)] for c in range(8)]
+        add(_case(rng, build, lanes, cols, False, reqs=[0, 1, 2, 3, 4, 5, 6, 7, 3, 6, 7, 0]))
+    add(_case(rng, build, lanes, [[0] * 4] * 3, False))                          # all empty
+    add(_case(rng, build, lanes, [[1] * max_rows], False))                       # one full column
+    if kind == "iact":
+        add(_case(rng, build, lanes, [[0, 0], [5] * 16], False))                 # last col ends at fill=16
+        add(_case(rng, build, lanes, [[3] * 16], True))                          # dense, full SPad
+    add(_case(rng, build, lanes, [[0] * 19 + [7, 0, 9]], False))                 # count-overflow placeholder
+
+    # random
+    for i in range(n_random):
+        dense = i % 4 == 3
+        n_cols = rng.randint(1, max_cols)
+        if dense:
+            lens = [rng.randint(1, max_rows)] * n_cols
+        else:
+            lens = [rng.randint(0, max_rows) for _ in range(n_cols)]
+        sp = rng.choice([0.0, 0.3, 0.6, 0.85, 0.95, 1.0])
+        add(_case(rng, build, lanes, _rand_cols(rng, lens, sp), dense))
+    assert all(c["n_cols"] > 0 for c in cases)
+    return cases
+
+
+def write_rtl_vectors(out_dir, seed=0):
+    paths = []
+    for kind in ("iact", "weight"):
+        rng = random.Random(seed)
+        cases = gen_decode_cases(kind, rng)
+        path = Path(out_dir) / f"csc_decode_{kind}_vectors.hex"
+        n_beats = 0
+        with path.open("w") as f:
+            for c in cases:
+                f.write(f"C {c['sparse']:x} {c['n_cols']:x} {c['fill']:x} {c['dcw']:x} "
+                        f"{len(c['addr']):x} {len(c['data']):x} {len(c['reqs']):x} {len(c['beats']):x}\n")
+                for a in c["addr"]:
+                    f.write(f"{a:x}\n")
+                for w in c["data"]:
+                    f.write(f"{w:x}\n")
+                for col, side in c["reqs"]:
+                    f.write(f"{col:x} {side:x}\n")
+                for col, side, last, lanes_out in c["beats"]:
+                    f.write(f"{col:x} {side:x} {int(last)} " + " ".join(
+                        f"{row:x} {data & 0xFF:x} {int(g)}" for row, data, g in lanes_out) + "\n")
+                n_beats += len(c["beats"])
+        paths.append((path, len(cases), n_beats))
+    return paths
 
 
 def check_csc_invariants(csc: CSC, count_bits: int = COUNT_BITS):
@@ -160,3 +283,8 @@ if __name__ == "__main__":
 
     spad_round_trip(iact_spad_image, 1, iact_shape, "iact")
     spad_round_trip(weight_spad_image, SIMD, weight_shape, "weight")
+
+    out = Path(__file__).resolve().parent.parent / "build"
+    out.mkdir(exist_ok=True)
+    for path, n_cases, n_beats in write_rtl_vectors(out):
+        print(f"wrote {n_cases} cases / {n_beats} beats -> {path}")

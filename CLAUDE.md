@@ -99,7 +99,9 @@ rtl/
     spad_weight_addr.v      CSC address vector spad（sparse 用），spad_2r1w wrapper
     spad_psum.v             partial sum spad，2R2W（SIMD=2，Eyeriss v2 §IV-B）
     precision_packer.v      spad entry ↔ MAC operand 的 bit slicing（多精度 pack/unpack）
-    csc_decode.v            CSC 解碼 + zero-skip FSM
+    csc_decode.v            CSC 解碼：一個 request 讀一行，每拍吐一個 data word（row/data/gated）。
+                            iact（LANES=1）與 weight（LANES=2）共用；enable/ready 握手；
+                            sideband 跟著 request 帶到輸出；空行不出 beat；含 dense mode。
     pe_control.v            PE 主控。Eyeriss v2 sparse PE 是 7 級 pipeline
     pe_top.v                整合上述 + mac_top
   cluster/
