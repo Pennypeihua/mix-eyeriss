@@ -27,8 +27,10 @@ module pe_control_tb;
 
     // config
     logic       iact_sparse_en, wght_sparse_en;
-    logic [3:0] cfg_i_n_cols;
-    logic [4:0] cfg_i_fill, cfg_i_dense_col_words;
+    logic [4:0] cfg_i_dense_col_words;
+    // a full-reload image = an iact ring with head 0 (pe_control's ring inputs)
+    logic [3:0] i_head = 4'd0, i_newest, i_tail, i_dbase = 4'd0;
+    logic [8:0] i_full;
     logic [4:0] cfg_w_n_cols;
     logic [6:0] cfg_w_fill, cfg_w_dense_col_words;
     logic [4:0] cfg_c0u, cfg_c0s;
@@ -215,7 +217,7 @@ module pe_control_tb;
         {ia_we, id_we, wa_we, wd_we} = 0;
         win_enable = 0; mac_ready = 1;
         {iact_sparse_en, wght_sparse_en} = 2'b11;
-        {cfg_i_n_cols, cfg_i_fill, cfg_i_dense_col_words, cfg_w_n_cols, cfg_w_fill,
+        {i_newest, i_tail, i_full, cfg_i_dense_col_words, cfg_w_n_cols, cfg_w_fill,
          cfg_w_dense_col_words, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
@@ -236,7 +238,10 @@ module pe_control_tb;
             if (r == 17 && tag == "C") begin
                 read_case();
                 load_spads();
-                iact_sparse_en = c_isp; cfg_i_n_cols = c_inc; cfg_i_fill = c_ifill;
+                iact_sparse_en = c_isp;
+                i_newest = c_inc - 1; i_tail = c_ifill % 16;
+                i_full = 0;
+                if (c_isp && c_inc > 0 && c_ifill - q_ia[c_inc - 1] == 16) i_full[c_inc - 1] = 1'b1;
                 cfg_i_dense_col_words = c_idcw;
                 wght_sparse_en = c_wsp; cfg_w_n_cols = c_wnc; cfg_w_fill = c_wfill;
                 cfg_w_dense_col_words = c_wdcw;

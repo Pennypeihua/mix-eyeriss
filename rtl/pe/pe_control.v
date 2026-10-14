@@ -24,8 +24,11 @@
 //   column p. Positions p >= C0S (tail of the last segment) and zero iacts
 //   (dense zeros, count-overflow placeholders) fetch no weights.
 // The iact value rides to the MAC stage as the weight decoder's sideband.
-// Window sliding (segment replacement) is not handled yet: one window =
-// iact segments 0 .. cfg_n_seg-1.
+// Window sliding (§IV-A, 2026-10-14): the iact SPads are rings kept by
+// pe_load (golden/pe_load.py IactRing). Segment k of the window is in slot
+// (i_head + k) mod 9; k rides through the iact decoder as its sideband and
+// gives the window position. i_newest / i_tail / i_full / i_dbase describe
+// the ring for csc_decode (RING = 1).
 //
 // win_enable / win_ready starts a window; win_done pulses once after the last
 // MAC beat of the window has been accepted (mac_enable && mac_ready).
@@ -42,9 +45,13 @@ module pe_control (
 
     // config: iact (9×4b addr, 16×12b data) and weight (16×7b addr, 96×24b data)
     input  wire                        iact_sparse_en,
-    input  wire [3:0]                  cfg_i_n_cols,          // segments stored
-    input  wire [4:0]                  cfg_i_fill,            // iact data words written
     input  wire [4:0]                  cfg_i_dense_col_words, // dense: C0U
+    // iact ring state (pe_load)
+    input  wire [3:0]                  i_head,                // slot of window segment 0
+    input  wire [3:0]                  i_newest,              // newest live slot
+    input  wire [3:0]                  i_tail,                // end word of the newest slot
+    input  wire [8:0]                  i_full,                // slot holds 16 words
+    input  wire [3:0]                  i_dbase,               // dense: first word of segment 0
     input  wire                        wght_sparse_en,
     input  wire [4:0]                  cfg_w_n_cols,          // weight columns (C0S)
     input  wire [6:0]                  cfg_w_fill,            // weight data words written
@@ -100,6 +107,8 @@ module pe_control (
 
     wire        i_req_ready;
     wire        i_req_enable = running && (seg < cfg_n_seg);
+    wire [4:0]  slot_sum     = i_head + seg;                      // <= 8 + 8
+    wire [3:0]  i_slot       = slot_sum >= 9 ? 4'(slot_sum - 9) : slot_sum[3:0];
     wire        i_req_fire   = i_req_enable && i_req_ready;
 
     always @(posedge clk) begin
@@ -125,19 +134,21 @@ module pe_control (
     // ---------------------------------------------------- stages 1-2: iact
     wire                 i_out_enable, i_out_ready, i_out_last;
     wire [3:0]           i_out_col;
-    wire [0:0]           i_out_side;
+    wire [3:0]           i_out_side;            // k: segment index in the window
     wire [`ROW_W-1:0]    i_out_row;
     wire [`DATA_W-1:0]   i_out_data;
     wire [0:0]           i_out_gated;
 
     csc_decode #(
         .LANES(1), .COUNT_W(`COUNT_W), .DATA_W(`DATA_W),
-        .ADDR_DEPTH(9), .ADDR_W(4), .DATA_DEPTH(16), .ROW_W(`ROW_W), .SIDE_W(1)
+        .ADDR_DEPTH(9), .ADDR_W(4), .DATA_DEPTH(16), .ROW_W(`ROW_W), .SIDE_W(4), .RING(1)
     ) u_iact (
         .clk(clk), .rst_n(rst_n),
-        .sparse_en(iact_sparse_en), .cfg_n_cols(cfg_i_n_cols), .cfg_fill(cfg_i_fill),
+        .sparse_en(iact_sparse_en), .cfg_n_cols(4'd0), .cfg_fill(5'd0),
         .cfg_dense_col_words(cfg_i_dense_col_words),
-        .req_enable(i_req_enable), .req_ready(i_req_ready), .req_col(seg), .req_side(1'b0),
+        .ring_newest(i_newest), .ring_tail(i_tail), .ring_full(i_full), .ring_dbase(i_dbase),
+        .req_enable(i_req_enable), .req_ready(i_req_ready), .req_col(i_slot), .req_rel(seg),
+        .req_side(seg),
         .addr_re0(i_addr_re0), .addr_raddr0(i_addr_raddr0), .addr_rdata0(i_addr_rdata0),
         .addr_re1(i_addr_re1), .addr_raddr1(i_addr_raddr1), .addr_rdata1(i_addr_rdata1),
         .data_re(i_data_re), .data_raddr(i_data_raddr), .data_rdata(i_data_rdata),
@@ -147,7 +158,7 @@ module pe_control (
     );
 
     // ------------------------------------- iact -> weight column (stage 2/3)
-    wire [8:0] win_pos  = i_out_col * cfg_c0u + i_out_row;     // k*C0U + r
+    wire [8:0] win_pos  = i_out_side * cfg_c0u + i_out_row;    // k*C0U + r
     wire       need_w   = (i_out_data != 0) && (win_pos < cfg_c0s);
 
     wire       w_req_ready;
@@ -170,7 +181,9 @@ module pe_control (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(wght_sparse_en), .cfg_n_cols(cfg_w_n_cols), .cfg_fill(cfg_w_fill),
         .cfg_dense_col_words(cfg_w_dense_col_words),
+        .ring_newest(4'd0), .ring_tail(7'd0), .ring_full(16'd0), .ring_dbase(7'd0),
         .req_enable(w_req_enable), .req_ready(w_req_ready), .req_col(win_pos[3:0]),
+        .req_rel(4'd0),
         .req_side(i_out_data),
         .addr_re0(w_addr_re0), .addr_raddr0(w_addr_raddr0), .addr_rdata0(w_addr_rdata0),
         .addr_re1(w_addr_re1), .addr_raddr1(w_addr_raddr1), .addr_rdata1(w_addr_rdata1),

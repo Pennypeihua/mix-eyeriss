@@ -31,8 +31,10 @@ module pe_conv1d_tb;
 
     // config
     logic       iact_sparse_en, wght_sparse_en;
-    logic [3:0] cfg_i_n_cols;
-    logic [4:0] cfg_i_fill, cfg_i_dense_col_words;
+    logic [4:0] cfg_i_dense_col_words;
+    // a full-reload image = an iact ring with head 0 (pe_control's ring inputs)
+    logic [3:0] i_head = 4'd0, i_newest, i_tail, i_dbase = 4'd0;
+    logic [8:0] i_full;
     logic [4:0] cfg_w_n_cols;
     logic [6:0] cfg_w_fill, cfg_w_dense_col_words;
     logic [4:0] cfg_c0u, cfg_c0s;
@@ -238,7 +240,7 @@ module pe_conv1d_tb;
         {ia_we, id_we, wa_we, wd_we} = 0;
         win_enable = 0; mac_ready = 1;
         {iact_sparse_en, wght_sparse_en} = 2'b11;
-        {cfg_i_n_cols, cfg_i_fill, cfg_i_dense_col_words, cfg_w_n_cols, cfg_w_fill,
+        {i_newest, i_tail, i_full, cfg_i_dense_col_words, cfg_w_n_cols, cfg_w_fill,
          cfg_w_dense_col_words, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
@@ -268,7 +270,10 @@ module pe_conv1d_tb;
                                 w_idcw, n_ia, n_id, n_ops);
                     read_window();
                     load_iacts();                           // full reload (v1)
-                    iact_sparse_en = w_isp; cfg_i_n_cols = w_inc; cfg_i_fill = w_ifill;
+                    iact_sparse_en = w_isp;
+                    i_newest = w_inc - 1; i_tail = w_ifill % 16;
+                    i_full = 0;
+                    if (w_isp && w_inc > 0 && w_ifill - q_ia[w_inc - 1] == 16) i_full[w_inc - 1] = 1'b1;
                     cfg_i_dense_col_words = w_idcw;
                     mode = n_win % 2;
                     run_window();
