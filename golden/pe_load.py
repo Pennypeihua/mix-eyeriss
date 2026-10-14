@@ -1,0 +1,150 @@
+# pe_load.py
+# Python reference for rtl/pe/pe_load.v: the PE input ports (iact in /
+# weight in) and how a load packet is written into the SPads.
+#
+# Eyeriss v2 (Table II, §III-C): iact and weight ports are 24b, enable/ready
+# handshake; a 24b beat carries three 8b uncompressed iacts or two 12b
+# compressed count-data pairs. Data stays compressed all the way to the PE
+# (§IV). The PE has I/O FIFOs (Fig. 18b, depth not given).
+#
+# Packet format (this project's choice, 2026-10-14; the paper does not say how
+# the address vector reaches the PE; to be revisited):
+#   beat 0      header
+#                 iact  : [3:0] n_cols, [8:4] fill
+#                 weight: [4:0] n_cols, [11:5] fill
+#   address     sparse only; iact 6 × 4b per beat, weight 3 × 7b per beat,
+#               element 0 in the low bits
+#   data        iact sparse : 2 × 12b pairs per beat (pair 0 in [11:0])
+#               iact dense  : 3 × 8b values per beat (paper), PE writes
+#                             {4'b0, value} (count fixed to 0, §IV-A)
+#               weight      : one 24b SPad word per beat (sparse and dense)
+# n_cols / fill from the header replace the per-window config of csc_decode.
+# Unused fields in the last address / data beat are 0.
+
+import random
+from pathlib import Path
+
+KINDS = {
+    #          n_cols field, fill field, addr bits, addrs/beat
+    "iact":   dict(nc_w=4, fill_w=5, addr_w=4, apb=6),
+    "weight": dict(nc_w=5, fill_w=7, addr_w=7, apb=3),
+}
+
+
+def _pack(vals, width):
+    out = 0
+    for i, v in enumerate(vals):
+        assert 0 <= v < 1 << width
+        out |= v << (width * i)
+    return out
+
+
+def encode_packet(kind, starts, words, fill, dense):
+    """SPad image (csc_encode.*_spad_image or dense) -> list of 24b beats."""
+    k = KINDS[kind]
+    n_cols = len(starts)
+    assert n_cols < 1 << k["nc_w"] and fill < 1 << k["fill_w"] and fill == len(words)
+    beats = [n_cols | (fill << k["nc_w"])]
+    if not dense:
+        for i in range(0, n_cols, k["apb"]):
+            beats.append(_pack(starts[i:i + k["apb"]], k["addr_w"]))
+    if kind == "iact" and not dense:
+        for i in range(0, fill, 2):
+            beats.append(_pack(words[i:i + 2], 12))
+    elif kind == "iact":
+        assert all(w >> 8 == 0 for w in words), "dense iact words must have count 0"
+        for i in range(0, fill, 3):
+            beats.append(_pack(words[i:i + 3], 8))
+    else:
+        beats.extend(words)
+    assert all(0 <= b < 1 << 24 for b in beats)
+    return beats
+
+
+def decode_packet(kind, beats, dense):
+    """What the PE writes: (n_cols, fill, addr SPad words, data SPad words)."""
+    k = KINDS[kind]
+    hdr = beats[0]
+    n_cols = hdr & ((1 << k["nc_w"]) - 1)
+    fill = (hdr >> k["nc_w"]) & ((1 << k["fill_w"]) - 1)
+    pos = 1
+    addrs = []
+    if not dense:
+        while len(addrs) < n_cols:
+            b = beats[pos]; pos += 1
+            for i in range(k["apb"]):
+                if len(addrs) < n_cols:
+                    addrs.append((b >> (k["addr_w"] * i)) & ((1 << k["addr_w"]) - 1))
+    words = []
+    per, width = (2, 12) if kind == "iact" and not dense else (3, 8) if kind == "iact" else (1, 24)
+    while len(words) < fill:
+        b = beats[pos]; pos += 1
+        for i in range(per):
+            if len(words) < fill:
+                words.append((b >> (width * i)) & ((1 << width) - 1))
+    assert pos == len(beats), "packet longer than its header says"
+    return n_cols, fill, addrs, words
+
+
+# -----------------------------------------------------------------------------
+# Unit vectors for tb/unit/pe_load_tb.v, one file per kind (hex):
+#   C <dense> <n_beats> <n_cols> <fill> <n_addr>
+#   <n_beats beats>  <n_addr expected addr words>  <fill expected data words>
+# -----------------------------------------------------------------------------
+def gen_cases(kind, rng, n_random=400):
+    from csc_encode import csc_encode_columns, iact_spad_image, weight_spad_image
+    build = iact_spad_image if kind == "iact" else weight_spad_image
+    max_cols, max_rows = (9, 16) if kind == "iact" else (16, 32)
+    cases = []
+    for i in range(n_random):
+        dense = i % 3 == 2
+        n_cols = rng.randint(1, max_cols)
+        lens = [rng.randint(1, max_rows)] * n_cols if dense else \
+               [rng.randint(0, max_rows) for _ in range(n_cols)]
+        sp = rng.choice([0.0, 0.3, 0.7, 1.0])
+        cols = [[0 if rng.random() < sp else rng.choice([v for v in range(-128, 128) if v])
+                 for _ in range(L)] for L in lens]
+        try:
+            starts, words, fill = build(csc_encode_columns(cols, dense=dense))
+        except AssertionError:
+            continue
+        beats = encode_packet(kind, starts, words, fill, dense)
+        exp = decode_packet(kind, beats, dense)
+        assert exp == (len(starts), fill, [] if dense else starts, words)
+        cases.append((dense, beats, exp))
+    return cases
+
+
+def write_rtl_vectors(out_dir, seed=0):
+    paths = []
+    for kind in KINDS:
+        rng = random.Random(seed)
+        cases = gen_cases(kind, rng)
+        path = Path(out_dir) / f"pe_load_{kind}_vectors.hex"
+        n_beats = 0
+        with path.open("w") as f:
+            for dense, beats, (n_cols, fill, addrs, words) in cases:
+                f.write(f"C {int(dense)} {len(beats):x} {n_cols:x} {fill:x} {len(addrs):x}\n")
+                for v in beats + addrs + words:
+                    f.write(f"{v:x}\n")
+                n_beats += len(beats)
+        paths.append((path, len(cases), n_beats))
+    return paths
+
+
+if __name__ == "__main__":
+    # the worked example: C0U = 4, segments [0,5,0,7] [3,0,0,0] [0,0,0,0]
+    from csc_encode import csc_encode_columns, iact_spad_image
+    segs = [[0, 5, 0, 7], [3, 0, 0, 0], [0, 0, 0, 0]]
+    starts, words, fill = iact_spad_image(csc_encode_columns(segs))
+    assert encode_packet("iact", starts, words, fill, False) == [0x033, 0x320, 0x107105, 0x000003]
+    flat = [v for s in segs for v in s]
+    starts, words, fill = iact_spad_image(csc_encode_columns(segs, dense=True))
+    beats = encode_packet("iact", starts, words, fill, True)
+    assert len(beats) == 5 and beats[1] == 0x000500 and beats[2] == 0x000307   # [0,5,0], [7,3,0]
+    print("worked example: PASS (2/2)")
+
+    out = Path(__file__).resolve().parent.parent / "build"
+    out.mkdir(exist_ok=True)
+    for path, n, nb in write_rtl_vectors(out):
+        print(f"round trip PASS, wrote {n} packets / {nb} beats -> {path}")
