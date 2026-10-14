@@ -95,12 +95,12 @@ def psums_dense(segments, W, c0u, c0s):
 #   weight column p = s*C0 + c
 #   window e = segments e .. e + n_seg - 1, n_seg = ceil(S / U); it produces
 #   output column e (M0 psums).
-# Window sliding in the RTL (decided 2026-10-13):
-#   v1 = full reload, like OpenEye: before every window the whole iact SPad
-#        is rewritten with that window's segments (images below); weights are
-#        loaded once per row.
-#   later = in-place replacement of one segment (paper §IV-A); loads[e] lists
-#        the segment that would be written before window e in that scheme.
+# Window sliding in the RTL (2026-10-14, paper §IV-A): one segment replaced
+# per slide -- the iact SPads are rings (golden/pe_load.py IactRing); window 0
+# loads its ceil(S/U) segments (reset), every later window loads one segment
+# (loads[e]); weights are loaded once per row. The per-window SPad images
+# below are what a full reload would write (still used by the stage 1-5 unit
+# testbenches); write_pe_top_vectors sends the sliding packets.
 # -----------------------------------------------------------------------------
 def row_segments(x, u):
     c0, width = len(x), len(x[0])
@@ -218,7 +218,8 @@ def write_conv1d_vectors(out_dir, seed=0):
 # -----------------------------------------------------------------------------
 def write_pe_top_vectors(out_dir, seed=0):
     from pe_psum import psum_output
-    from pe_load import encode_packet
+    from pe_load import encode_packet, iact_row_packets, IactRing
+    from csc_encode import csc_encode_columns
     rng = random.Random(seed)
     cases = gen_conv1d_cases(rng)
     rng_in = random.Random(seed + 1)
@@ -236,9 +237,23 @@ def write_pe_top_vectors(out_dir, seed=0):
                     + f" {len(w_beats):x}\n")
             for v in w_beats:
                 f.write(f"{v:x}\n")
+            # sliding iact packets; check the ring holds exactly each window's segments
+            n_seg, c0u = img0["n_seg"], img0["c0u"]
+            dense = not img0["i_sparse"]
+            segs = row_segments(c["x"], c["u"])
+            segs += [[0] * c0u] * max(0, len(c["windows"]) - 1 + n_seg - len(segs))
+            pkts = iact_row_packets(segs[:len(c["windows"]) - 1 + n_seg], n_seg, dense)
+            ring = IactRing()
+            for e, pk in enumerate(pkts):
+                if e:
+                    ring.drop(dense, c0u)
+                ring.load(pk, dense, n_seg)
+                for kk in range(n_seg):
+                    exp = csc_encode_columns([segs[e + kk]], dense=dense)
+                    assert ring.segment_words(kk, dense, c0u) == \
+                        [((cn & 0xF) << 8) | (d & 0xFF) for d, cn in zip(exp.data, exp.count)]
             for e, (img, _ops) in enumerate(c["windows"]):
-                i_beats = encode_packet("iact", img["i_addr"] or [0] * img["i_n_cols"],
-                                        img["i_data"], img["i_fill"], not img["i_sparse"])
+                i_beats = pkts[e]
                 f.write(f"W {img['i_sparse']:x} {img['i_dcw']:x} {len(i_beats):x}\n")
                 for v in i_beats:
                     f.write(f"{v:x}\n")

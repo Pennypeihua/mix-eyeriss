@@ -39,7 +39,7 @@ module pe_load_tb;
     logic [WORD_W-1:0]   data_wdata;
     logic [NC_W-1:0]     n_cols;
     logic [FILL_W-1:0]   fill;
-    logic                loaded, ld_idle;
+    logic                loaded, ld_idle, pkt_done;
     logic                drop = 1'b0;
     logic [3:0]          cfg_n_seg = 4'd1;
     logic [4:0]          cfg_dcw = 5'd1;

@@ -20,8 +20,14 @@
 // (Eyeriss v2 Table II), 2-entry FIFO each, one load packet = header
 // {n_cols, fill} + address beats + data beats. n_cols / fill come from the
 // header, not from config.
-// Window sliding v1 = full reload: one iact packet per window; a window starts
-// only when both SPads are loaded and consumes the iact packet. Weights stay
+// Window sliding (Eyeriss v2 §IV-A, 2026-10-14): the iact SPads are rings
+// (pe_load). The first window of a row arrives as one packet with all its
+// segments (reset), every later window as one packet with one new segment.
+// A window starts when the ring holds cfg_n_seg segments, an iact packet has
+// arrived since the previous window started (each window brings its own: the
+// reset packet or its new segment -- so segments left over from the previous
+// row never start a window), and the weights are loaded; when its computation is done (pc_win_done) the oldest segment is
+// dropped, so the next segment can load while the psums go out. Weights stay
 // until the next weight packet. Packets are written into the SPads only while
 // the SPads are not read: in IDLE (not in the cycle a window starts) and while
 // the psums are being sent out (OUT) -> the next window's iacts load during OUT.
@@ -114,10 +120,20 @@ module pe_top (
     reg  [1:0] state;
 
     wire pc_win_ready, pc_win_done, ps_busy, ps_out_done;
-    wire i_loaded, w_loaded;
+    wire i_loaded, w_loaded, i_idle_ld, w_idle_ld, i_pkt_done, w_pkt_done;
+    reg  i_fresh;                       // iact packet committed since the last window start
+    wire [3:0] i_head, i_newest, i_tail, i_live, i_dbase;
+    wire [8:0] i_full;
     wire win_fire = win_enable && win_ready;
 
-    assign win_ready = (state == S_IDLE) && pc_win_ready && i_loaded && w_loaded;
+    assign win_ready = (state == S_IDLE) && pc_win_ready && i_fresh &&
+                       (i_live >= cfg_n_seg) && w_loaded;
+
+    always @(posedge clk) begin
+        if (!rst_n)          i_fresh <= 1'b0;
+        else if (win_fire)   i_fresh <= 1'b0;
+        else if (i_pkt_done) i_fresh <= 1'b1;
+    end
 
     // SPad writes from the input ports only while no SPad is being read
     wire load_en = (state == S_OUT) || (state == S_IDLE && !win_fire);
@@ -127,22 +143,30 @@ module pe_top (
     wire [4:0] i_fill;
     wire [4:0] w_n_cols;
     wire [6:0] w_fill;
+    wire [3:0] w_ring_unused_h, w_ring_unused_n, w_ring_unused_t, w_ring_unused_l, w_ring_unused_d;
+    wire [8:0] w_ring_unused_f;
 
     pe_load #(.IACT(1), .FIFO_DEPTH(2)) u_iact_in (
         .clk(clk), .rst_n(rst_n),
-        .sparse_en(iact_sparse_en), .en(load_en), .clear(win_fire),
+        .sparse_en(iact_sparse_en), .en(load_en), .clear(1'b0),
+        .drop(pc_win_done), .cfg_n_seg(cfg_n_seg), .cfg_dcw(cfg_i_dense_col_words),
         .in_enable(iact_in_enable), .in_ready(iact_in_ready), .in_data(iact_in_data),
         .addr_we(ia_we), .addr_waddr(ia_waddr), .addr_wdata(ia_wdata),
         .data_we(id_we), .data_waddr(id_waddr), .data_wdata(id_wdata),
-        .n_cols(i_n_cols), .fill(i_fill), .loaded(i_loaded));
+        .n_cols(i_n_cols), .fill(i_fill), .loaded(i_loaded), .ld_idle(i_idle_ld), .pkt_done(i_pkt_done),
+        .ring_head(i_head), .ring_newest(i_newest), .ring_tail(i_tail),
+        .ring_live(i_live), .ring_dbase(i_dbase), .ring_full(i_full));
 
     pe_load #(.IACT(0), .FIFO_DEPTH(2)) u_wght_in (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(wght_sparse_en), .en(load_en), .clear(1'b0),
+        .drop(1'b0), .cfg_n_seg(4'd0), .cfg_dcw(5'd0),
         .in_enable(wght_in_enable), .in_ready(wght_in_ready), .in_data(wght_in_data),
         .addr_we(wa_we), .addr_waddr(wa_waddr), .addr_wdata(wa_wdata),
         .data_we(wd_we), .data_waddr(wd_waddr), .data_wdata(wd_wdata),
-        .n_cols(w_n_cols), .fill(w_fill), .loaded(w_loaded));
+        .n_cols(w_n_cols), .fill(w_fill), .loaded(w_loaded), .ld_idle(w_idle_ld), .pkt_done(w_pkt_done),
+        .ring_head(w_ring_unused_h), .ring_newest(w_ring_unused_n), .ring_tail(w_ring_unused_t),
+        .ring_live(w_ring_unused_l), .ring_dbase(w_ring_unused_d), .ring_full(w_ring_unused_f));
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -173,7 +197,8 @@ module pe_top (
 
     pe_control u_ctrl (
         .clk(clk), .rst_n(rst_n),
-        .iact_sparse_en(iact_sparse_en), .cfg_i_n_cols(i_n_cols), .cfg_i_fill(i_fill),
+        .iact_sparse_en(iact_sparse_en),
+        .i_head(i_head), .i_newest(i_newest), .i_tail(i_tail), .i_full(i_full), .i_dbase(i_dbase),
         .cfg_i_dense_col_words(cfg_i_dense_col_words),
         .wght_sparse_en(wght_sparse_en), .cfg_w_n_cols(w_n_cols), .cfg_w_fill(w_fill),
         .cfg_w_dense_col_words(cfg_w_dense_col_words),

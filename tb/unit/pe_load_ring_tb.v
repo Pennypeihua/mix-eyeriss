@@ -32,7 +32,7 @@ module pe_load_ring_tb;
     logic [11:0] data_wdata;
     logic [3:0]  n_cols;
     logic [4:0]  fill;
-    logic        loaded, ld_idle;
+    logic        loaded, ld_idle, pkt_done;
     logic [3:0]  ring_head, ring_newest, ring_tail, ring_live, ring_dbase;
     logic [8:0]  ring_full;
 

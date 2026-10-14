@@ -110,17 +110,20 @@ rtl/
                             做 stage 1–5，一級一拍（2026-10-14）：1 iact addr、2 iact data、
                             3 window 位置 p=k·C0U+r + weight addr、4 weight data、
                             5 psum 位址（count 累加）進 s5 暫存器 → mac_*。stage 6–7 在 pe_psum。
-                            window 滑動 v1 = 每個 window 整批重寫 iact spad（同 OpenEye，2026-10-13 定），
-                            之後升級成 paper 的「只換一個 segment」。
+                            window 滑動（2026-10-14，照 paper §IV-A 只換一段）：iact spad 是 ring，
+                            第 k 段在槽 (head+k) mod 9，k 當 sideband 算 window 位置。
     pe_psum.v               stage 6–7 中跟精度無關的部分：psum 讀寫（前一拍 forwarding、每列 valid bit
                             代替清零），算術全交給 mac_top（a = {iact, iact}, b = {w1, w0}）。
                             輸出：M0 個 psum 兩個一組，out = 本地 + 下面 PE 傳來的 psum（輸出時才加）。
     pe_load.v               PE 輸入 port（iact in / weight in，24b enable/ready，Table II）+ 2 格 FIFO。
-                            封包 = header {n_cols, fill} + address beats + data beats（格式是本專題暫定，
-                            2026-10-14，之後可能改）；一拍寫一個 spad entry
+                            封包 = header {n_cols, fill[, reset]} + address beats + data beats（格式是本專題暫定，
+                            2026-10-14，之後可能改）；一拍寫一個 spad entry。
+                            iact = ring（9 槽 / 16 word）：封包接在 tail、drop 釋放最舊一段、
+                            live + 新段數 ≤ n_seg 才收 header、full 旗標標 16 word 的段
     sync_fifo.v             小型同步 FIFO（PE I/O FIFO，深度參數）
     pe_top.v                整合 5 spad + 2 個 pe_load + pe_control + pe_psum；window FSM：RUN → DRAIN → OUT。
-                            n_cols/fill 來自封包 header；OUT 期間可先載入下一個 window 的 iact
+                            window 啟動 = ring 有 n_seg 段 + 上次啟動後收過 iact 封包（fresh）+ weight 已載；
+                            算完就 drop 最舊段，OUT 期間載入下一段
   cluster/
     glb.v                   cluster global buffer（Eyeriss v2 是 12 KB/cluster）
     glb_control.v           GLB 讀寫控制，分 iact / psum bank
@@ -139,8 +142,8 @@ rtl/
 tb/
   unit/                     單一 module 測試，檔名對應 rtl 的 module + _tb
   pe/                       PE 級：1D convolution（dense 版 + sparse 版）
-                            pe_conv1d_tb.v：stage 1–5 + 行為 MAC，整列 conv1d 對 golden/conv.py
-                            pe_top_conv1d_tb.v：整個 PE 只靠 port 餵資料（iact/weight 封包、psum_in/out），對 conv1d + psum_in
+                            pe_conv1d_tb.v：stage 1–5 + 行為 MAC，整列 conv1d 對 golden/conv.py（整批 image）
+                            pe_top_conv1d_tb.v：整個 PE 只靠 port 餵資料（滑動 iact 封包、psum_in/out），對 conv1d + psum_in
   cluster/                  cluster 級：一層 CONV
   top/                      系統級：完整 CONV layer + NoC 4 modes 驗證
 

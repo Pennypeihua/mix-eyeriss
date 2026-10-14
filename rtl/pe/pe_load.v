@@ -72,6 +72,7 @@ module pe_load #(
     output reg  [FILL_W-1:0]    fill,
     output reg                  loaded,
     output wire                 ld_idle,        // no packet in progress, FIFO empty
+    output wire                 pkt_done,       // pulse: a packet has just been committed
 
     // iact ring state (IACT = 1)
     output reg  [3:0]           ring_head,
@@ -152,6 +153,7 @@ module pe_load #(
     wire end_addr = do_addr && addr_last && fill == 0;
     wire end_data = do_data && data_last;
     wire commit   = hdr_only || end_addr || end_data;
+    assign pkt_done = commit;
 
     // values of the packet being committed (header-only: straight from cur)
     wire [3:0]        c_base_slot = hdr_only ? (h_reset ? 4'd0 : wr_slot) : base_slot;
