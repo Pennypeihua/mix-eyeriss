@@ -5,7 +5,8 @@
 // pe_load_tb : the PE input port loader (2-entry FIFO + packet unpacking)
 // checked against golden/pe_load.py
 //
-// Pick the port at compile time:  -DIACT  or  -DWEIGHT
+// Weight port only (the iact port is a ring: tb/unit/pe_load_ring_tb.v).
+// Compile with -DWEIGHT.
 //
 // Per packet: beats arrive with random gaps, the write enable `en` is
 // randomly dropped (the PE is computing), every SPad write is captured into a
@@ -38,7 +39,12 @@ module pe_load_tb;
     logic [WORD_W-1:0]   data_wdata;
     logic [NC_W-1:0]     n_cols;
     logic [FILL_W-1:0]   fill;
-    logic                loaded;
+    logic                loaded, ld_idle;
+    logic                drop = 1'b0;
+    logic [3:0]          cfg_n_seg = 4'd1;
+    logic [4:0]          cfg_dcw = 5'd1;
+    logic [3:0]          ring_head, ring_newest, ring_tail, ring_live, ring_dbase;
+    logic [8:0]          ring_full;
 
     pe_load #(.IACT(IACT), .FIFO_DEPTH(2)) dut (.*);
 

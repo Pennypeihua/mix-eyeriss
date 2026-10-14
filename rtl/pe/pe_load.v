@@ -9,18 +9,28 @@
 // (Fig. 18b) = sync_fifo, depth FIFO_DEPTH.
 //
 // Packet (this project's format, golden/pe_load.py; to be revisited):
-//   header  : iact [3:0] n_cols, [8:4] fill ; weight [4:0] n_cols, [11:5] fill
-//   address : sparse only; iact 6 × 4b, weight 3 × 7b per beat, low first
+//   header  : iact [3:0] n_cols, [8:4] fill, [9] reset ;
+//             weight [4:0] n_cols, [11:5] fill
+//   address : sparse only; iact 6 × 4b, weight 3 × 7b per beat, low first;
+//             iact addresses are relative to the packet
 //   data    : iact sparse 2 × 12b, iact dense 3 × 8b (written as {4'b0, v}),
 //             weight 1 × 24b per beat
 // The SPads have one write port: one element is written per cycle, so a beat
 // takes up to 6 cycles to unpack; the FIFO lets the next beat arrive meanwhile.
+// en: SPad writes allowed (the PE is not reading these SPads).
 //
-// en    : SPad writes allowed (the PE is not reading these SPads).
-// loaded: the whole packet is in the SPads; n_cols / fill are valid.
-// IACT=1: a new header is taken only after `clear` (packet consumed by a
-//         window). IACT=0 (weight): a new header is taken whenever en; it
-//         drops `loaded` until the new packet is complete.
+// IACT = 1 -- window sliding (Eyeriss v2 §IV-A: the front C0U segment is
+// replaced when the window slides). Both iact SPads are rings
+// (golden/pe_load.py IactRing): a packet appends its segments at the ring tail
+// (slot wr_slot, word wr_word), its relative starts become (wr_word + rel)
+// mod 16; `drop` frees the oldest segment; reset = 1 empties the ring first
+// (new row). A header is taken only if live + n_cols <= cfg_n_seg (reset:
+// n_cols <= cfg_n_seg), so the ring never holds more than one window.
+// ring_full marks a slot whose segment has 16 words (length would read 0).
+// The ring state only changes when a packet is complete (atomic commit).
+//
+// IACT = 0 -- weight: a new header is taken whenever en; `loaded` drops until
+// the new packet is complete. drop / cfg_n_seg / cfg_dcw / ring_* unused.
 //
 // Reference: golden/pe_load.py
 // -----------------------------------------------------------------------------
@@ -42,7 +52,10 @@ module pe_load #(
 
     input  wire                 sparse_en,
     input  wire                 en,
-    input  wire                 clear,
+    input  wire                 clear,          // weight: unused (kept for the port list)
+    input  wire                 drop,           // iact: oldest segment no longer needed
+    input  wire [3:0]           cfg_n_seg,      // iact: segments per window
+    input  wire [4:0]           cfg_dcw,        // iact dense: words per segment (C0U)
 
     input  wire                 in_enable,
     output wire                 in_ready,
@@ -57,8 +70,19 @@ module pe_load #(
 
     output reg  [NC_W-1:0]      n_cols,
     output reg  [FILL_W-1:0]    fill,
-    output reg                  loaded
+    output reg                  loaded,
+    output wire                 ld_idle,        // no packet in progress, FIFO empty
+
+    // iact ring state (IACT = 1)
+    output reg  [3:0]           ring_head,
+    output wire [3:0]           ring_newest,
+    output wire [3:0]           ring_tail,
+    output reg  [3:0]           ring_live,
+    output reg  [3:0]           ring_dbase,
+    output reg  [8:0]           ring_full
 );
+
+    localparam SLOTS = 9;
 
     // ---------------------------------------------------------- input FIFO
     wire        f_valid;
@@ -79,15 +103,26 @@ module pe_load #(
     reg [NC_W-1:0]   a_cnt;
     reg [FILL_W-1:0] d_cnt;
 
+    // iact ring registers
+    reg [3:0]        wr_slot, wr_word;       // ring tail (committed)
+    reg [3:0]        base_slot, base_word;   // ring tail when this packet started
+    reg [3:0]        a_slot;                 // slot of the next address write
+    reg [ADDR_W-1:0] rel_last;               // relative start of the last segment
+
     wire dense_unpack = IACT && !sparse_en;  // 3 × 8b per beat
     wire [2:0] data_per_beat = IACT ? (sparse_en ? 3'd2 : 3'd3) : 3'd1;
 
-    wire hdr_ok   = state == S_HDR && cur_valid && en && (!IACT || !loaded);
-    wire do_addr  = state == S_ADDR && cur_valid && en;
-    wire do_data  = state == S_DATA && cur_valid && en;
-
     wire [NC_W-1:0]   h_ncols = cur[NC_W-1:0];
     wire [FILL_W-1:0] h_fill  = cur[NC_W +: FILL_W];
+    wire              h_reset = IACT && cur[NC_W + FILL_W];
+
+    // iact: never hold more segments than one window
+    wire [4:0] live_after = (h_reset ? 5'd0 : {1'b0, ring_live}) + h_ncols;
+    wire       room       = !IACT || live_after <= cfg_n_seg;
+
+    wire hdr_ok   = state == S_HDR && cur_valid && en && room;
+    wire do_addr  = state == S_ADDR && cur_valid && en;
+    wire do_data  = state == S_DATA && cur_valid && en;
 
     wire addr_last = a_cnt == n_cols - 1'b1;
     wire data_last = d_cnt == fill - 1'b1;
@@ -97,23 +132,49 @@ module pe_load #(
                      (do_addr && (idx == APB - 1 || addr_last)) ||
                      (do_data && (idx == data_per_beat - 1 || data_last));
 
-    assign f_pop = f_valid && (!cur_valid || beat_done);
+    assign f_pop   = f_valid && (!cur_valid || beat_done);
+    assign ld_idle = state == S_HDR && !cur_valid && !f_valid;
+
+    wire [ADDR_W-1:0] rel = cur[idx*ADDR_W +: ADDR_W];
 
     assign addr_we    = do_addr;
-    assign addr_waddr = a_cnt[ADDR_AW-1:0];
-    assign addr_wdata = cur[idx*ADDR_W +: ADDR_W];
+    assign addr_waddr = IACT ? a_slot : a_cnt[ADDR_AW-1:0];
+    assign addr_wdata = IACT ? ADDR_W'(base_word + rel) : rel;    // 4b add wraps mod 16
 
     assign data_we    = do_data;
-    assign data_waddr = d_cnt[DATA_AW-1:0];
+    assign data_waddr = IACT ? DATA_AW'(base_word + d_cnt[3:0]) : d_cnt[DATA_AW-1:0];
     assign data_wdata = dense_unpack ? {{(WORD_W-8){1'b0}}, cur[idx*8 +: 8]}
                       : IACT         ? cur[idx*12 +: WORD_W]
                       :                cur[WORD_W-1:0];
+
+    // ---------------------------------------------------------- packet end
+    wire hdr_only = hdr_ok && !(sparse_en && h_ncols != 0) && h_fill == 0;
+    wire end_addr = do_addr && addr_last && fill == 0;
+    wire end_data = do_data && data_last;
+    wire commit   = hdr_only || end_addr || end_data;
+
+    // values of the packet being committed (header-only: straight from cur)
+    wire [3:0]        c_base_slot = hdr_only ? (h_reset ? 4'd0 : wr_slot) : base_slot;
+    wire [3:0]        c_base_word = hdr_only ? (h_reset ? 4'd0 : wr_word) : base_word;
+    wire [NC_W-1:0]   c_ncols     = hdr_only ? h_ncols : n_cols;
+    wire [FILL_W-1:0] c_fill      = hdr_only ? h_fill  : fill;
+
+    wire [4:0] slot_sum   = c_base_slot + c_ncols;                    // <= 8 + 9
+    wire [3:0] new_wr     = slot_sum >= SLOTS ? 4'(slot_sum - SLOTS) : slot_sum[3:0];
+    wire [4:0] last_sum   = slot_sum - 1'b1;
+    wire [3:0] last_slot  = last_sum >= SLOTS ? 4'(last_sum - SLOTS) : last_sum[3:0];
+    wire       last_full  = sparse_en && c_ncols != 0 && (c_fill - rel_last) == 5'd16;
+
+    assign ring_newest = (wr_slot == 0) ? 4'd8 : wr_slot - 1'b1;
+    assign ring_tail   = wr_word;
 
     always @(posedge clk) begin
         if (!rst_n) begin
             state     <= S_HDR;
             cur_valid <= 1'b0;
             loaded    <= 1'b0;
+            wr_slot   <= 0;  wr_word   <= 0;
+            ring_head <= 0;  ring_live <= 0;  ring_dbase <= 0;  ring_full <= 0;
         end else begin
             // beat register
             if (f_pop) begin
@@ -130,17 +191,23 @@ module pe_load #(
 
             case (state)
                 S_HDR: if (hdr_ok) begin
-                    n_cols <= h_ncols;
-                    fill   <= h_fill;
-                    a_cnt  <= 0;
-                    d_cnt  <= 0;
-                    loaded <= 1'b0;
+                    n_cols    <= h_ncols;
+                    fill      <= h_fill;
+                    a_cnt     <= 0;
+                    d_cnt     <= 0;
+                    loaded    <= 1'b0;
+                    base_slot <= h_reset ? 4'd0 : wr_slot;
+                    base_word <= h_reset ? 4'd0 : wr_word;
+                    a_slot    <= h_reset ? 4'd0 : wr_slot;
+                    rel_last  <= 0;
                     if (sparse_en && h_ncols != 0) state <= S_ADDR;
                     else if (h_fill != 0)          state <= S_DATA;
                     else                           loaded <= 1'b1;
                 end
                 S_ADDR: if (do_addr) begin
-                    a_cnt <= a_cnt + 1'b1;
+                    a_cnt    <= a_cnt + 1'b1;
+                    a_slot   <= (a_slot == SLOTS - 1) ? 4'd0 : a_slot + 1'b1;
+                    rel_last <= rel;
                     if (addr_last) begin
                         if (fill != 0) state <= S_DATA;
                         else begin
@@ -158,6 +225,26 @@ module pe_load #(
                 end
                 default: state <= S_HDR;
             endcase
+
+            // ---------------------------------------------- iact ring state
+            if (IACT) begin
+                if (hdr_ok && h_reset) begin
+                    wr_slot   <= 0;  wr_word   <= 0;
+                    ring_head <= 0;  ring_live <= 0;  ring_dbase <= 0;  ring_full <= 0;
+                end else if (drop) begin
+                    ring_head  <= (ring_head == SLOTS - 1) ? 4'd0 : ring_head + 1'b1;
+                    ring_live  <= ring_live - 1'b1;
+                    if (!sparse_en) ring_dbase <= ring_dbase + cfg_dcw[3:0];
+                end
+                if (do_addr)
+                    ring_full[a_slot] <= 1'b0;
+                if (commit) begin
+                    wr_slot   <= new_wr;
+                    wr_word   <= c_base_word + c_fill[3:0];
+                    ring_live <= (hdr_ok && h_reset ? 4'd0 : ring_live) + c_ncols - (drop ? 1'b1 : 1'b0);
+                    if (last_full) ring_full[last_slot] <= 1'b1;
+                end
+            end
         end
     end
 

@@ -191,7 +191,8 @@ def iact_row_packets(segments, n_seg, dense):
 
 
 # -----------------------------------------------------------------------------
-# Unit vectors for tb/unit/pe_load_tb.v, one file per kind (hex):
+# Unit vectors for tb/unit/pe_load_tb.v (weight port only; the iact port is
+# a ring now, see write_ring_load_vectors), hex:
 #   C <dense> <n_beats> <n_cols> <fill> <n_addr>
 #   <n_beats beats>  <n_addr expected addr words>  <fill expected data words>
 # -----------------------------------------------------------------------------
@@ -219,9 +220,82 @@ def gen_cases(kind, rng, n_random=400):
     return cases
 
 
+# -----------------------------------------------------------------------------
+# Ring loader vectors for tb/unit/pe_load_ring_tb.v (iact port), hex.
+# One case = one sliding 1D-conv row:
+#   S <dense> <dcw> <n_seg> <n_events>
+#   events, each followed by the expected state:
+#     P <n_beats> + beats          (packet)     |   X   (drop)
+#     E <head> <newest> <tail> <live> <dbase> <full mask>
+#     A <n> + n lines <slot> <value>   live addr SPad entries (sparse)
+#     D <n> + n lines <word> <value>   live data SPad entries
+# Rows are chained, so every row after the first starts with a reset packet
+# while the previous row's segments are still live.
+# -----------------------------------------------------------------------------
+def _ring_state_lines(ring, dense, dcw):
+    lines = [f"E {ring.head:x} {ring.newest:x} {ring.tail:x} {ring.live:x} {ring.dbase:x} "
+             f"{sum(1 << i for i, f in enumerate(ring.full) if f):x}"]
+    addrs, words = [], []
+    for k in range(ring.live):
+        slot, start, n = ring.segment_range(k, dense, dcw)
+        if not dense:
+            addrs.append((slot, ring.addr[slot]))
+        words += [((start + i) % ring.WORDS, ring.data[(start + i) % ring.WORDS]) for i in range(n)]
+    lines.append(f"A {len(addrs):x}")
+    lines += [f"{a:x} {v:x}" for a, v in addrs]
+    lines.append(f"D {len(words):x}")
+    lines += [f"{a:x} {v:x}" for a, v in words]
+    return lines
+
+
+def write_ring_load_vectors(out_dir, seed=0, n_rows=150):
+    rng = random.Random(seed)
+    path = Path(out_dir) / "pe_load_ring_vectors.hex"
+    ring = IactRing()
+    n_pk = n_cases = 0
+    with path.open("w") as f:
+        # directed first: 16-word sparse segments (ring_full), full 16-word windows
+        directed = [(16, 1, False, 0.0)] * 4 + [(8, 2, False, 0.0)] * 2
+        while n_cases < n_rows:
+            if directed:
+                c0u, n_seg, dense, sp = directed.pop()
+            else:
+                c0u = rng.choice([1, 2, 3, 4, 6, 8, 16])
+                n_seg = rng.randint(1, 9)
+                dense = rng.random() < 0.25
+                if dense and c0u * n_seg > 16:
+                    n_seg = max(1, 16 // c0u)
+                sp = rng.choice([0.0, 0.4, 0.8, 0.95])
+            segs = [[0 if rng.random() < sp else rng.choice([v for v in range(-128, 128) if v])
+                     for _ in range(c0u)] for _ in range(n_seg + rng.randint(0, 8))]
+            try:
+                pkts = iact_row_packets(segs, n_seg, dense)
+                trial = IactRing()
+                for e, pk in enumerate(pkts):
+                    if e:
+                        trial.drop(dense, c0u)
+                    trial.load(pk, dense, n_seg)
+                    assert trial.live_words(dense, c0u) <= 16
+            except AssertionError:
+                continue
+            ev = []
+            for e, pk in enumerate(pkts):
+                if e:
+                    ring.drop(dense, c0u)
+                    ev.append(["X"] + _ring_state_lines(ring, dense, c0u))
+                ring.load(pk, dense, n_seg)
+                ev.append([f"P {len(pk):x}"] + [f"{b:x}" for b in pk] + _ring_state_lines(ring, dense, c0u))
+                n_pk += 1
+            f.write(f"S {int(dense)} {c0u:x} {n_seg:x} {len(ev):x}\n")
+            for lines in ev:
+                f.write("\n".join(lines) + "\n")
+            n_cases += 1
+    return path, n_cases, n_pk
+
+
 def write_rtl_vectors(out_dir, seed=0):
     paths = []
-    for kind in KINDS:
+    for kind in ("weight",):
         rng = random.Random(seed)
         cases = gen_cases(kind, rng)
         path = Path(out_dir) / f"pe_load_{kind}_vectors.hex"
@@ -252,3 +326,5 @@ if __name__ == "__main__":
     out.mkdir(exist_ok=True)
     for path, n, nb in write_rtl_vectors(out):
         print(f"round trip PASS, wrote {n} packets / {nb} beats -> {path}")
+    path, n, npk = write_ring_load_vectors(out)
+    print(f"wrote {n} sliding rows / {npk} iact packets -> {path}")
