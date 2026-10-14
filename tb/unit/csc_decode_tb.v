@@ -64,6 +64,9 @@ module csc_decode_tb;
     logic [LANES*DATA_W-1:0]  out_data;
     logic [LANES-1:0]         out_gated;
     logic                     idle;
+    logic [ADDR_AW-1:0]       req_rel = '0, ring_newest = '0;
+    logic [DATA_AW-1:0]       ring_tail = '0, ring_dbase = '0;
+    logic [ADDR_DEPTH-1:0]    ring_full = '0;
 
     // SPad ports
     logic                       a_we, d_we;

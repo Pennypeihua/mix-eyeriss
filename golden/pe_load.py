@@ -10,7 +10,8 @@
 # Packet format (this project's choice, 2026-10-14; the paper does not say how
 # the address vector reaches the PE; to be revisited):
 #   beat 0      header
-#                 iact  : [3:0] n_cols, [8:4] fill
+#                 iact  : [3:0] n_cols, [8:4] fill, [9] reset (new row: empty
+#                         the iact ring first)
 #                 weight: [4:0] n_cols, [11:5] fill
 #   address     sparse only; iact 6 × 4b per beat, weight 3 × 7b per beat,
 #               element 0 in the low bits
@@ -20,6 +21,22 @@
 #               weight      : one 24b SPad word per beat (sparse and dense)
 # n_cols / fill from the header replace the per-window config of csc_decode.
 # Unused fields in the last address / data beat are 0.
+# iact addresses in a packet are relative to the packet (first segment = 0).
+#
+# Window sliding (Eyeriss v2 §IV-A: the window slides by replacing the front
+# C0U segment with a new one) -- iact SPads as rings (this project's design):
+#   iact addr SPad = 9 segment slots, iact data SPad = 16 words, both circular.
+#   A packet appends its segments at the ring tail (slot wr_slot, word wr_word);
+#   its relative starts become ring words (wr_word + rel) mod 16.
+#   First window of a row: one packet with reset = 1 and all ceil(S/U)
+#   segments; every later window: one packet with the one new segment.
+#   drop (window computed) frees the oldest segment (head slot).
+#   A header is taken only if live + n_cols <= n_seg (reset: n_cols <= n_seg),
+#   so the rings never hold more than one window -> same capacity rule as a
+#   full reload (window <= 16 words, <= 9 segments).
+#   Segment length = (next start - start) mod 16, the newest one ends at the
+#   ring tail; a 16-word segment would read as 0 -> per-slot `full` flag.
+#   Dense: no addresses; segment k of the window starts at dbase + k*C0U.
 
 import random
 from pathlib import Path
@@ -39,12 +56,13 @@ def _pack(vals, width):
     return out
 
 
-def encode_packet(kind, starts, words, fill, dense):
+def encode_packet(kind, starts, words, fill, dense, reset=False):
     """SPad image (csc_encode.*_spad_image or dense) -> list of 24b beats."""
     k = KINDS[kind]
     n_cols = len(starts)
     assert n_cols < 1 << k["nc_w"] and fill < 1 << k["fill_w"] and fill == len(words)
-    beats = [n_cols | (fill << k["nc_w"])]
+    assert not reset or kind == "iact"
+    beats = [n_cols | (fill << k["nc_w"]) | (int(reset) << (k["nc_w"] + k["fill_w"]))]
     if not dense:
         for i in range(0, n_cols, k["apb"]):
             beats.append(_pack(starts[i:i + k["apb"]], k["addr_w"]))
@@ -64,7 +82,7 @@ def encode_packet(kind, starts, words, fill, dense):
 def decode_packet(kind, beats, dense):
     """What the PE writes: (n_cols, fill, addr SPad words, data SPad words)."""
     k = KINDS[kind]
-    hdr = beats[0]
+    hdr = beats[0] & ((1 << (k["nc_w"] + k["fill_w"])) - 1)     # reset bit ignored here
     n_cols = hdr & ((1 << k["nc_w"]) - 1)
     fill = (hdr >> k["nc_w"]) & ((1 << k["fill_w"]) - 1)
     pos = 1
@@ -84,6 +102,92 @@ def decode_packet(kind, beats, dense):
                 words.append((b >> (width * i)) & ((1 << width) - 1))
     assert pos == len(beats), "packet longer than its header says"
     return n_cols, fill, addrs, words
+
+
+class IactRing:
+    """iact addr / data SPads as rings (see the header comment)."""
+    SLOTS, WORDS = 9, 16
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.addr = [0] * self.SLOTS
+        self.data = [0] * self.WORDS
+        self.full = [False] * self.SLOTS
+        self.head = self.wr_slot = self.wr_word = self.live = self.dbase = 0
+
+    @property
+    def newest(self):
+        return (self.wr_slot - 1) % self.SLOTS
+
+    @property
+    def tail(self):
+        return self.wr_word
+
+    def can_take(self, beats, n_seg):
+        n_cols = beats[0] & 0xF
+        reset = (beats[0] >> 9) & 1
+        return (n_cols if reset else self.live + n_cols) <= n_seg
+
+    def load(self, beats, dense, n_seg):
+        assert self.can_take(beats, n_seg), "more segments than one window"
+        if (beats[0] >> 9) & 1:
+            self.clear()
+        n_cols, fill, rel, words = decode_packet("iact", beats, dense)
+        for i in range(n_cols):
+            slot = (self.wr_slot + i) % self.SLOTS
+            self.full[slot] = False
+            if not dense:
+                self.addr[slot] = (self.wr_word + rel[i]) % self.WORDS
+        if not dense and n_cols and fill - rel[-1] == self.WORDS:
+            self.full[(self.wr_slot + n_cols - 1) % self.SLOTS] = True
+        for i, w in enumerate(words):
+            self.data[(self.wr_word + i) % self.WORDS] = w
+        self.wr_word = (self.wr_word + fill) % self.WORDS
+        self.wr_slot = (self.wr_slot + n_cols) % self.SLOTS
+        self.live += n_cols
+        assert self.live <= self.SLOTS
+
+    def drop(self, dense, dcw):
+        assert self.live > 0
+        self.head = (self.head + 1) % self.SLOTS
+        self.live -= 1
+        if dense:
+            self.dbase = (self.dbase + dcw) % self.WORDS
+
+    def segment_range(self, k, dense, dcw):
+        """(slot, first word, length) of window segment k."""
+        slot = (self.head + k) % self.SLOTS
+        if dense:
+            return slot, (self.dbase + k * dcw) % self.WORDS, dcw
+        start = self.addr[slot]
+        end = self.addr[(slot + 1) % self.SLOTS] if slot != self.newest else self.tail
+        n = (end - start) % self.WORDS
+        if n == 0 and self.full[slot]:
+            n = self.WORDS
+        return slot, start, n
+
+    def segment_words(self, k, dense, dcw):
+        _, start, n = self.segment_range(k, dense, dcw)
+        return [self.data[(start + i) % self.WORDS] for i in range(n)]
+
+    def live_words(self, dense, dcw):
+        return sum(self.segment_range(k, dense, dcw)[2] for k in range(self.live))
+
+
+def iact_row_packets(segments, n_seg, dense):
+    """One 1D-conv row of iact segments -> per-window packets (sliding):
+    window 0 gets segments 0 .. n_seg-1 (reset), window e gets segment e+n_seg-1."""
+    from csc_encode import csc_encode_columns, iact_spad_image
+    n_win = len(segments) - n_seg + 1
+    pkts = []
+    for e in range(n_win):
+        segs = segments[:n_seg] if e == 0 else [segments[e + n_seg - 1]]
+        starts, words, fill = iact_spad_image(csc_encode_columns(segs, dense=dense))
+        pkts.append(encode_packet("iact", starts if not dense else [0] * len(segs),
+                                  words, fill, dense, reset=(e == 0)))
+    return pkts
 
 
 # -----------------------------------------------------------------------------

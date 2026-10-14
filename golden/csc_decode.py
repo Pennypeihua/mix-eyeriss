@@ -78,6 +78,26 @@ def column_beats(starts, words, fill, lanes: int, c, dense_col_words=None):
     return beats
 
 
+def beats_from_words(words, lanes: int):
+    """Same beat rule as column_beats, for a list of SPad words."""
+    row, beats = -1, []
+    for w_i, w in enumerate(words):
+        lanes_out = []
+        for lane in range(lanes):
+            count, data = _unpack_pair((w >> (PAIR_BITS * lane)) & ((1 << PAIR_BITS) - 1))
+            row += count + 1
+            lanes_out.append((row, data, count == 0 and data == 0))
+        beats.append((w_i == len(words) - 1, lanes_out))
+    return beats
+
+
+def column_beats_ring(ring, k, dense, dcw):
+    """iact ring (golden/pe_load.py IactRing): beats for window segment k.
+    Returns (slot, beats)."""
+    slot = ring.segment_range(k, dense, dcw)[0]
+    return slot, beats_from_words(ring.segment_words(k, dense, dcw), 1)
+
+
 def spad_walk(starts, words, fill, lanes: int):
     """Yield (col, lane, row, data, gated) per stored pair, in SPad read order."""
     for c in range(len(starts)):
@@ -199,6 +219,83 @@ def write_rtl_vectors(out_dir, seed=0):
     return paths
 
 
+# -----------------------------------------------------------------------------
+# Ring vectors for tb/unit/csc_decode_ring_tb.v (iact, LANES = 1), hex:
+#   R <dense> <dcw> <head> <newest> <tail> <full mask> <dbase> <n_req> <n_beat>
+#   9 lines addr SPad, 16 lines data SPad
+#   <n_req lines>  <slot> <rel k> <side>
+#   <n_beat lines> <slot> <side> <last> <row> <data> <gated>
+# One case = the ring state at the start of one window of a sliding row.
+# -----------------------------------------------------------------------------
+def gen_ring_cases(rng, n_rows=120):
+    from pe_load import IactRing, iact_row_packets
+    cases = []
+    # directed first: 16-word sparse segments (full flag), then random
+    directed = [(16, 1, False, 0.0)] * 3 + [(8, 2, False, 0.0)] * 2
+    while len(cases) < n_rows * 4 and n_rows > 0:
+        n_rows -= 1
+        if directed:
+            c0u, n_seg, dense, sp = directed.pop()
+        else:
+            c0u = rng.choice([1, 2, 3, 4, 5, 8, 12, 16])
+            n_seg = rng.randint(1, 9)
+            dense = rng.random() < 0.25
+            if dense and c0u * n_seg > 16:
+                n_seg = max(1, 16 // c0u)
+            sp = rng.choice([0.0, 0.3, 0.6, 0.85, 0.95])
+        segs = [[0 if rng.random() < sp else rng.choice([v for v in range(-128, 128) if v])
+                 for _ in range(c0u)] for _ in range(n_seg + rng.randint(0, 10))]
+        try:
+            pkts = iact_row_packets(segs, n_seg, dense)
+        except AssertionError:
+            continue
+        ring = IactRing()
+        ok = True
+        states = []
+        for e, pk in enumerate(pkts):
+            if e:
+                ring.drop(dense, c0u)
+            ring.load(pk, dense, n_seg)
+            if ring.live_words(dense, c0u) > 16:
+                ok = False
+                break
+            reqs = list(range(n_seg)) + [rng.randrange(n_seg) for _ in range(rng.randint(0, 6))]
+            reqs = [(k, rng.getrandbits(4)) for k in reqs]
+            beats = []
+            req_rows = []
+            for k, side in reqs:
+                slot, bts = column_beats_ring(ring, k, dense, c0u)
+                req_rows.append((slot, k, side))
+                for last, lanes_out in bts:
+                    beats.append((slot, side, last, lanes_out[0]))
+            states.append(dict(dense=int(dense), dcw=c0u, head=ring.head, newest=ring.newest,
+                               tail=ring.tail, full=sum(1 << i for i, f in enumerate(ring.full) if f),
+                               dbase=ring.dbase, addr=list(ring.addr), data=list(ring.data),
+                               reqs=req_rows, beats=beats))
+        if ok:
+            cases.extend(states)
+    return cases
+
+
+def write_ring_vectors(out_dir, seed=0):
+    rng = random.Random(seed)
+    cases = gen_ring_cases(rng)
+    path = Path(out_dir) / "csc_decode_ring_vectors.hex"
+    n_beats = 0
+    with path.open("w") as f:
+        for c in cases:
+            f.write(f"R {c['dense']} {c['dcw']:x} {c['head']:x} {c['newest']:x} {c['tail']:x} "
+                    f"{c['full']:x} {c['dbase']:x} {len(c['reqs']):x} {len(c['beats']):x}\n")
+            for v in c["addr"] + c["data"]:
+                f.write(f"{v:x}\n")
+            for slot, k, side in c["reqs"]:
+                f.write(f"{slot:x} {k:x} {side:x}\n")
+            for slot, side, last, (row, data, g) in c["beats"]:
+                f.write(f"{slot:x} {side:x} {int(last)} {row:x} {data & 0xFF:x} {int(g)}\n")
+            n_beats += len(c["beats"])
+    return path, len(cases), n_beats
+
+
 def check_csc_invariants(csc: CSC, count_bits: int = COUNT_BITS):
     assert csc.addr[0] == 0
     assert all(x <= y for x, y in zip(csc.addr, csc.addr[1:])), "addr not monotonic"
@@ -288,3 +385,5 @@ if __name__ == "__main__":
     out.mkdir(exist_ok=True)
     for path, n_cases, n_beats in write_rtl_vectors(out):
         print(f"wrote {n_cases} cases / {n_beats} beats -> {path}")
+    path, n_cases, n_beats = write_ring_vectors(out)
+    print(f"wrote {n_cases} ring windows / {n_beats} beats -> {path}")
