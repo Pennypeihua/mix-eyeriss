@@ -107,8 +107,9 @@ rtl/
                             iact（LANES=1）與 weight（LANES=2）共用；enable/ready 握手；
                             sideband 跟著 request 帶到輸出；空行不出 beat；含 dense mode。
     pe_control.v            PE 主控。Eyeriss v2 sparse PE 是 7 級 pipeline。
-                            目前做到 stage 1–5：iact csc_decode → window 位置 p=k·C0U+r →
-                            weight csc_decode → mac_* 介面。
+                            做 stage 1–5，一級一拍（2026-10-14）：1 iact addr、2 iact data、
+                            3 window 位置 p=k·C0U+r + weight addr、4 weight data、
+                            5 psum 位址（count 累加）進 s5 暫存器 → mac_*。stage 6–7 在 pe_psum。
                             window 滑動 v1 = 每個 window 整批重寫 iact spad（同 OpenEye，2026-10-13 定），
                             之後升級成 paper 的「只換一個 segment」。
     pe_psum.v               stage 6–7 中跟精度無關的部分：psum 讀寫（前一拍 forwarding、每列 valid bit

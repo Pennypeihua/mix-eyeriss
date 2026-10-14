@@ -4,11 +4,20 @@
 // -----------------------------------------------------------------------------
 // pe_control : Eyeriss v2 sparse PE control, pipeline stages 1-5 (one window)
 //
-// Eyeriss v2 §IV-A: 7 stages; iact is read before weight so that a weight is
-// only read for a non-zero iact.
-//   stages 1-2 : iact csc_decode   (iact addr SPad -> iact data SPad)
-//   stages 3-5 : weight csc_decode (weight addr SPad -> weight data SPad -> out)
-//   stages 6-7 : MAC + psum read/update -- NOT in this module (mac_* port)
+// Eyeriss v2 §IV-A: 7 stages -- two fetch non-zero iacts, three read the
+// corresponding weights, two do the MAC and write the psum back / out; iact is
+// read before weight so that a weight is only read for a non-zero iact.
+// One clock per stage (2026-10-14):
+//   1 iact addr SPad read                  (iact csc_decode, stage A)
+//   2 iact data SPad read                  (iact csc_decode, stage B)
+//   3 window position from the iact; weight addr SPad read (weight csc_decode A)
+//   4 weight data SPad read                (weight csc_decode B)
+//   5 psum address = accumulated counts (§IV-A: "the corresponding addresses
+//     of the psums to update can be calculated by accumulating the counts"),
+//     registered in s5_* below
+//   6-7 MAC + psum read/update -- pe_psum / mac_top (mac_* port)
+// Which work sits in which of the three weight stages is not spelled out in
+// the paper; this split is this project's reading of §IV-A.
 //
 // Window position -> weight column (golden/pe_control.py):
 //   iact at row r of segment k -> window position p = k*C0U + r -> weight
@@ -82,6 +91,7 @@ module pe_control (
 
     // ---------------------------------------------------------- window FSM
     reg        running;
+    reg        s5_valid;                // stage-5 register holds a beat
     reg  [3:0] seg;                     // next iact segment to request
     wire       i_idle, w_idle;
 
@@ -104,7 +114,7 @@ module pe_control (
             end else if (running) begin
                 if (i_req_fire)
                     seg <= seg + 1'b1;
-                if (!i_req_enable && i_idle && w_idle) begin
+                if (!i_req_enable && i_idle && w_idle && !s5_valid) begin
                     running  <= 1'b0;
                     win_done <= 1'b1;
                 end
@@ -147,6 +157,11 @@ module pe_control (
     // ---------------------------------------------------- stages 3-5: weight
     wire                        w_out_last;
     wire [3:0]                  w_out_col;
+    wire                        w_out_enable, w_out_ready;
+    wire [`DATA_W-1:0]          w_out_iact;
+    wire [`SIMD*`ROW_W-1:0]     w_out_row;
+    wire [`SIMD*`DATA_W-1:0]    w_out_wght;
+    wire [`SIMD-1:0]            w_out_gated;
 
     csc_decode #(
         .LANES(`SIMD), .COUNT_W(`COUNT_W), .DATA_W(`DATA_W),
@@ -160,10 +175,42 @@ module pe_control (
         .addr_re0(w_addr_re0), .addr_raddr0(w_addr_raddr0), .addr_rdata0(w_addr_rdata0),
         .addr_re1(w_addr_re1), .addr_raddr1(w_addr_raddr1), .addr_rdata1(w_addr_rdata1),
         .data_re(w_data_re), .data_raddr(w_data_raddr), .data_rdata(w_data_rdata),
-        .out_enable(mac_enable), .out_ready(mac_ready), .out_col(w_out_col),
-        .out_side(mac_iact), .out_last(w_out_last), .out_row(mac_row),
-        .out_data(mac_wght), .out_gated(mac_gated), .idle(w_idle)
+        .out_enable(w_out_enable), .out_ready(w_out_ready), .out_col(w_out_col),
+        .out_side(w_out_iact), .out_last(w_out_last), .out_row(w_out_row),
+        .out_data(w_out_wght), .out_gated(w_out_gated), .idle(w_idle)
     );
+
+    // ---------------------------------------------------- stage 5 register
+    // psum addresses (out_row, accumulated counts) are formed while the weight
+    // data leaves the SPad; this register closes stage 5.
+    reg [`DATA_W-1:0]         s5_iact;
+    reg [`SIMD*`ROW_W-1:0]    s5_row;
+    reg [`SIMD*`DATA_W-1:0]   s5_wght;
+    reg [`SIMD-1:0]           s5_gated;
+
+    assign w_out_ready = !s5_valid || mac_ready;
+
+    always @(posedge clk) begin
+        if (!rst_n)
+            s5_valid <= 1'b0;
+        else if (w_out_enable && w_out_ready)
+            s5_valid <= 1'b1;
+        else if (mac_ready)
+            s5_valid <= 1'b0;
+
+        if (w_out_enable && w_out_ready) begin
+            s5_iact  <= w_out_iact;
+            s5_row   <= w_out_row;
+            s5_wght  <= w_out_wght;
+            s5_gated <= w_out_gated;
+        end
+    end
+
+    assign mac_enable = s5_valid;
+    assign mac_iact   = s5_iact;
+    assign mac_row    = s5_row;
+    assign mac_wght   = s5_wght;
+    assign mac_gated  = s5_gated;
 
 endmodule
 
