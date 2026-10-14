@@ -4,11 +4,17 @@
 // -----------------------------------------------------------------------------
 // pe_psum : Eyeriss v2 PE pipeline stages 6-7 + psum output phase
 //
-//   stage 6 : MAC beat accepted -> read psum[row] for each ungated lane,
-//             multiply iact * weight
-//   stage 7 : psum SPad data (1-cycle read) + product -> write back
+//   stage 6 : MAC beat accepted -> read psum[row] for each ungated lane;
+//             mac_top registers iact * weight
+//   stage 7 : psum SPad data (1-cycle read) -> mac_top adds the product ->
+//             write back
 //   output  : after the window, stream the M0 psums out two per transfer,
-//             each = local psum + the psum coming from the PE below
+//             each = local psum + the psum coming from the PE below (also
+//             added by mac_top, add_sel = 1)
+//
+// Split with mac_top (docs/module-spec.md, 2026-10-14): this module is the
+// precision-independent part (addresses, forwarding, valid bits, sequencing);
+// all arithmetic is in mac_top.
 //
 // Eyeriss v2: §II (20b psum, iact signed/unsigned, weight signed), §IV-A /
 // Fig. 17 (last two stages), §IV-B (gated lane, 2 psum ports), §III-C-3 (psums
@@ -22,7 +28,7 @@
 // New window: win_clear resets a valid bit per row; a row not yet written in
 // this window reads as 0, so the SPad itself is never cleared.
 //
-// MULTIPLIER = PLACEHOLDER (x * w) until mac_top / mult_16x16_dnc is ready.
+// SIMD-2 operand packing for mac_top: a = {iact, iact}, b = {w1, w0}.
 //
 // Reference: golden/pe_psum.py
 // -----------------------------------------------------------------------------
@@ -34,6 +40,7 @@ module pe_psum (
     input  wire                         rst_n,
 
     input  wire [5:0]                   cfg_m0,        // 1 .. 32
+    input  wire [1:0]                   cfg_mode,      // `MODE_*, to mac_top
     input  wire                         iact_signed,   // weight is always signed
 
     input  wire                         win_clear,     // pulse: new window
@@ -77,15 +84,10 @@ module pe_psum (
     reg [`PSUM_DEPTH-1:0] row_valid;            // written in this window
 
     // ------------------------------------------------------- stage 6
-    wire [PW-1:0] prod [0:L-1];
     wire          rd_c [0:L-1];                 // compute-phase read enable
     genvar l;
     generate
-        for (l = 0; l < L; l = l + 1) begin : g_mul
-            wire signed [8:0]  xs = iact_signed ? {in_iact[7], in_iact} : {1'b0, in_iact};
-            wire signed [7:0]  ws = in_wght[l*`DATA_W +: `DATA_W];
-            wire signed [16:0] p  = xs * ws;                       // PLACEHOLDER multiplier
-            assign prod[l] = {{(PW-17){p[16]}}, p};
+        for (l = 0; l < L; l = l + 1) begin : g_rd
             assign rd_c[l] = in_valid && !in_gated[l];
         end
     endgenerate
@@ -94,7 +96,6 @@ module pe_psum (
     reg            s7_valid;
     reg [4:0]      s7_row  [0:L-1];
     reg            s7_live [0:L-1];             // lane updates a psum
-    reg [PW-1:0]   s7_prod [0:L-1];
 
     // writes of the previous cycle (forwarding source)
     reg            fw_valid [0:L-1];
@@ -114,7 +115,7 @@ module pe_psum (
             assign old_val[l] = hit0 ? fw_data[0] :
                                 hit1 ? fw_data[1] :
                                 row_valid[s7_row[l]] ? ps_rdata[l] : {PW{1'b0}};
-            assign new_val[l] = old_val[l] + s7_prod[l];
+            // new_val[l] = old_val[l] + product: computed by mac_top (below)
         end
     endgenerate
 
@@ -129,7 +130,6 @@ module pe_psum (
             for (i = 0; i < L; i = i + 1) begin
                 s7_row[i]  <= in_row[i*RW +: 5];
                 s7_live[i] <= in_valid && !in_gated[i];
-                s7_prod[i] <= prod[i];
                 fw_valid[i] <= s7_valid && s7_live[i];
                 fw_row[i]   <= s7_row[i];
                 fw_data[i]  <= new_val[i];
@@ -194,9 +194,29 @@ module pe_psum (
     wire [PW-1:0] loc0 = row_valid[o_row0]          ? ps_rdata0 : {PW{1'b0}};
     wire [PW-1:0] loc1 = row_valid[o_row0 | 5'd1]   ? ps_rdata1 : {PW{1'b0}};
 
+    // ------------------------------------------------------- mac_top
+    // compute phase: acc_out = old psum (after forwarding) + product
+    // output phase : acc_out = local psum + psum from the PE below
+    wire [L*PW-1:0] acc_out;
+
+    mac_top u_mac (
+        .clk(clk),
+        .mode(cfg_mode), .iact_signed(iact_signed),
+        .mul_en(in_valid),
+        .a({in_iact, in_iact}),                         // SIMD-2: same iact, two weights
+        .b(in_wght),
+        .add_sel(out_active),
+        .acc_in(out_active ? {loc1, loc0} : {old_val[1], old_val[0]}),
+        .addend(psum_in_data),
+        .acc_out(acc_out)
+    );
+
+    assign new_val[0] = acc_out[0 +: PW];
+    assign new_val[1] = acc_out[PW +: PW];
+
     assign psum_out_enable = o_valid && psum_in_enable;
     assign psum_in_ready   = o_valid && psum_out_ready;
-    assign psum_out_data   = {loc1 + psum_in_data[PW +: PW], loc0 + psum_in_data[0 +: PW]};
+    assign psum_out_data   = acc_out;
     assign psum_out_last   = o_last;
 
     // ------------------------------------------------------- SPad read ports

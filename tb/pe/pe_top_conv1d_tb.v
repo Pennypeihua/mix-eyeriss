@@ -32,6 +32,7 @@ module pe_top_conv1d_tb;
     logic [4:0] cfg_c0u, cfg_c0s;
     logic [3:0] cfg_n_seg;
     logic [5:0] cfg_m0;
+    logic [1:0] cfg_mode = `MODE_INT8;
 
     // SPad load ports
     logic        ia_we, id_we, wa_we, wd_we;

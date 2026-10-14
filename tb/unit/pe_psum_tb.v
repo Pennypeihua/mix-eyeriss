@@ -24,6 +24,7 @@ module pe_psum_tb;
     always #5 clk = ~clk;
 
     logic [5:0]               cfg_m0;
+    logic [1:0]               cfg_mode;
     logic                     iact_signed;
     logic                     win_clear;
     logic                     in_valid;
@@ -153,7 +154,7 @@ module pe_psum_tb;
         n_cases = 0; n_checked = 0; n_err = 0;
         win_clear = 0; in_valid = 0; in_iact = 0; in_row = 0; in_wght = 0; in_gated = 0;
         out_start = 0; psum_in_enable = 0; psum_in_data = 0; psum_out_ready = 1;
-        cfg_m0 = 1; iact_signed = 1;
+        cfg_m0 = 1; iact_signed = 1; cfg_mode = `MODE_INT8;
 
         if (!$value$plusargs("vec=%s", vec_file))
             vec_file = "build/pe_psum_vectors.hex";

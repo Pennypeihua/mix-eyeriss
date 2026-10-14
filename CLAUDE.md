@@ -89,8 +89,10 @@ rtl/
       round.v               round-to-nearest-even（guard / round / sticky）
       fp16_pack.v           組回 FP16，處理 overflow→inf / underflow→0
     fp16_mult_top.v         串起 fp16/*，mantissa 部分呼叫 mult_16x16_dnc(MODE_W16)
-    mac_top.v               multiplier + accumulator。INT 用 20b 二補數累加（Eyeriss v2 Fig. 17，
-                            2026-10-13 定），FP16 用 FP16 累加（Q2-c 已定）
+    mac_top.v               stage 6–7 中跟精度有關的算術（介面 2026-10-14 凍結）：
+                            stage 6 乘積暫存、stage 7 acc_out = acc_in + (add_sel ? addend : 乘積)。
+                            INT 20b 二補數，FP16 用 FP16 累加（Q2-c）。目前只有 INT8 placeholder（行為級 *）。
+                            實際檔案在 rtl/MAC/（大寫）
   pe/
     spad_1r1w.v             通用 1R1W spad（同步讀 1 cycle、read-first、re=0 hold）。
                             iact_data / weight_data 是它的薄 wrapper，只定 DEPTH/WIDTH。
@@ -109,8 +111,8 @@ rtl/
                             weight csc_decode → mac_* 介面。
                             window 滑動 v1 = 每個 window 整批重寫 iact spad（同 OpenEye，2026-10-13 定），
                             之後升級成 paper 的「只換一個 segment」。
-    pe_psum.v               stage 6–7：psum 讀-加-寫（前一拍 forwarding、每列 valid bit 代替清零），
-                            乘法器目前是 placeholder（x*w），之後換 mac_top。
+    pe_psum.v               stage 6–7 中跟精度無關的部分：psum 讀寫（前一拍 forwarding、每列 valid bit
+                            代替清零），算術全交給 mac_top（a = {iact, iact}, b = {w1, w0}）。
                             輸出：M0 個 psum 兩個一組，out = 本地 + 下面 PE 傳來的 psum（輸出時才加）。
     pe_top.v                整合 5 spad + pe_control + pe_psum；window FSM：RUN → DRAIN → OUT。
                             spad 載入目前是直接的寫 port（PE 輸入介面未設計）
@@ -147,6 +149,7 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   spad.py                   5 個 spad 的行為模型 + 產生 testbench 向量
   pe_control.py             stage 1–5 的 MAC op 序列；自我檢查 = 累加結果等於 dense window psum
   pe_psum.py                stage 6–7 + psum 輸出（local + psum_in）
+  mac_top.py                mac_top 介面參考（INT8 每 lane 窮舉，signed/unsigned iact）
   conv.py                   conv layer 級參考（dense + sparse + 各精度）
 
 sim/Makefile                各 testbench 的 iverilog target

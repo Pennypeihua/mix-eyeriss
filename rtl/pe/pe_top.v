@@ -6,8 +6,9 @@
 //
 //   5 SPads (sizes Fig. 17 / Table IV)
 //   pe_control : stages 1-5 (iact decode -> weight decode)
-//   pe_psum    : stages 6-7 (placeholder multiplier + psum update) and the
-//                psum output (local + psum from the PE below, §III-C-3)
+//   pe_psum    : stages 6-7 (psum read / forwarding / write-back, arithmetic
+//                in mac_top) and the psum output (local + psum from the PE
+//                below, §III-C-3)
 //
 // One window per win_enable / win_ready handshake:
 //   RUN   pe_control streams MAC beats into pe_psum
@@ -42,6 +43,7 @@ module pe_top (
     input  wire [4:0]                  cfg_c0s,
     input  wire [3:0]                  cfg_n_seg,
     input  wire [5:0]                  cfg_m0,
+    input  wire [1:0]                  cfg_mode,       // `MODE_*, only INT8 implemented
     input  wire                        iact_signed,
 
     // SPad load ports
@@ -160,7 +162,7 @@ module pe_top (
     // ------------------------------------------------------- stages 6 - 7
     pe_psum u_psum (
         .clk(clk), .rst_n(rst_n),
-        .cfg_m0(cfg_m0), .iact_signed(iact_signed),
+        .cfg_m0(cfg_m0), .cfg_mode(cfg_mode), .iact_signed(iact_signed),
         .win_clear(win_fire),
         .in_valid(mac_enable), .in_iact(mac_iact), .in_row(mac_row),
         .in_wght(mac_wght), .in_gated(mac_gated), .busy(ps_busy),
