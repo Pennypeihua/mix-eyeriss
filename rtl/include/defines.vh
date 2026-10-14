@@ -38,6 +38,15 @@
 // 6b so a SIMD pad lane (row = M0, always gated) does not wrap.
 `define ROW_W       6
 
+// SETTLED -- MAC operand container (mult_16x16_dnc): 1x FP16 / 2x INT8 /
+// 4x INT4 / 8x INT2 per 16b word
+`define OPND_W      16
+
+// SETTLED (2026-10-14) -- mac_top interface: a / b operand containers, product
+// registered in stage 6, acc_out = acc_in + (add_sel ? addend : product) in
+// stage 7, `SIMD lanes of `PSUM_W. Lane count for INT4 / INT2 is Q6 / Q8.
+// PENDING -- FP16 vs INT16 select on the W16 tap (no pin yet).
+
 // PROPOSAL -- PE stage 5 -> MAC handshake: mac_enable / mac_ready
 // (enable = valid, naming as the Eyeriss v2 NoC routers, §III).
 
