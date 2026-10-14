@@ -205,17 +205,20 @@ def write_conv1d_vectors(out_dir, seed=0):
 
 
 # -----------------------------------------------------------------------------
-# pe_top vectors for tb/pe/pe_top_conv1d_tb.v: the same rows as above, plus a
-# psum coming from the PE below for every window (Eyeriss v2 §III-C-3).
-#   R ... (same header + weight words as pe_conv1d_vectors)
+# pe_top vectors for tb/pe/pe_top_conv1d_tb.v: the same rows as above, sent
+# through the PE input ports as load packets (golden/pe_load.py), plus a psum
+# coming from the PE below for every window (Eyeriss v2 §III-C-3).
+#   R <c0> <u> <s> <m0> <E> <iact_signed> <w_sparse> <w_dcw> <c0u> <c0s> <n_seg> <n_wbeats>
+#   <weight packet beats>
 #   per window:
-#   W <i_sparse> <i_n_cols> <i_fill> <i_dcw> <n_iaddr> <n_idata>
-#   <iact addr words> <iact data words>
+#   W <i_sparse> <i_dcw> <n_ibeats>
+#   <iact packet beats>
 #   ceil(M0/2) lines  I <in0> <in1>
 #   ceil(M0/2) lines  O <out0> <out1> <last>     out = conv1d + in (20b)
 # -----------------------------------------------------------------------------
 def write_pe_top_vectors(out_dir, seed=0):
     from pe_psum import psum_output
+    from pe_load import encode_packet
     rng = random.Random(seed)
     cases = gen_conv1d_cases(rng)
     rng_in = random.Random(seed + 1)
@@ -226,16 +229,18 @@ def write_pe_top_vectors(out_dir, seed=0):
         for c in cases:
             img0 = c["windows"][0][0]
             m0, c0, s = len(c["W"]), len(c["x"]), len(c["W"][0][0])
+            w_beats = encode_packet("weight", img0["w_addr"] or [0] * img0["w_n_cols"],
+                                    img0["w_data"], img0["w_fill"], not img0["w_sparse"])
             f.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
-                    + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_n_cols", "w_fill", "w_dcw",
-                                                       "c0u", "c0s", "n_seg"))
-                    + f" {len(img0['w_addr']):x} {len(img0['w_data']):x}\n")
-            for v in img0["w_addr"] + img0["w_data"]:
+                    + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_dcw", "c0u", "c0s", "n_seg"))
+                    + f" {len(w_beats):x}\n")
+            for v in w_beats:
                 f.write(f"{v:x}\n")
             for e, (img, _ops) in enumerate(c["windows"]):
-                f.write(f"W {img['i_sparse']:x} {img['i_n_cols']:x} {img['i_fill']:x} {img['i_dcw']:x} "
-                        f"{len(img['i_addr']):x} {len(img['i_data']):x}\n")
-                for v in img["i_addr"] + img["i_data"]:
+                i_beats = encode_packet("iact", img["i_addr"] or [0] * img["i_n_cols"],
+                                        img["i_data"], img["i_fill"], not img["i_sparse"])
+                f.write(f"W {img['i_sparse']:x} {img['i_dcw']:x} {len(i_beats):x}\n")
+                for v in i_beats:
                     f.write(f"{v:x}\n")
                 local = [c["ref"][m][e] for m in range(m0)] + [0] * (32 - m0)
                 psum_in = [(wrap(rng_in.getrandbits(20)), wrap(rng_in.getrandbits(20)))

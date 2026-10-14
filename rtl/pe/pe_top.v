@@ -16,10 +16,16 @@
 //   OUT   M0 psums leave through psum_out, two per transfer
 //   win_done pulses after the last psum transfer.
 //
-// Window sliding v1 = full reload: the iact SPads are rewritten (load ports)
-// before every window; the weight SPads keep their contents. The load ports
-// are plain SPad write ports for now (PE input interface not designed yet).
-// Config must be stable from win start to win_done.
+// Inputs (pe_load, golden/pe_load.py): iact in / weight in, 24b enable/ready
+// (Eyeriss v2 Table II), 2-entry FIFO each, one load packet = header
+// {n_cols, fill} + address beats + data beats. n_cols / fill come from the
+// header, not from config.
+// Window sliding v1 = full reload: one iact packet per window; a window starts
+// only when both SPads are loaded and consumes the iact packet. Weights stay
+// until the next weight packet. Packets are written into the SPads only while
+// the SPads are not read: in IDLE (not in the cycle a window starts) and while
+// the psums are being sent out (OUT) -> the next window's iacts load during OUT.
+// Per-layer config must be stable from win start to win_done.
 //
 // Reference: golden/pe_control.py (write_pe_top_vectors), golden/conv.py
 // -----------------------------------------------------------------------------
@@ -32,12 +38,8 @@ module pe_top (
 
     // config
     input  wire                        iact_sparse_en,
-    input  wire [3:0]                  cfg_i_n_cols,
-    input  wire [4:0]                  cfg_i_fill,
     input  wire [4:0]                  cfg_i_dense_col_words,
     input  wire                        wght_sparse_en,
-    input  wire [4:0]                  cfg_w_n_cols,
-    input  wire [6:0]                  cfg_w_fill,
     input  wire [6:0]                  cfg_w_dense_col_words,
     input  wire [4:0]                  cfg_c0u,
     input  wire [4:0]                  cfg_c0s,
@@ -46,19 +48,13 @@ module pe_top (
     input  wire [1:0]                  cfg_mode,       // `MODE_*, only INT8 implemented
     input  wire                        iact_signed,
 
-    // SPad load ports
-    input  wire                        ia_we,
-    input  wire [3:0]                  ia_waddr,
-    input  wire [3:0]                  ia_wdata,
-    input  wire                        id_we,
-    input  wire [3:0]                  id_waddr,
-    input  wire [`PAIR_W-1:0]          id_wdata,
-    input  wire                        wa_we,
-    input  wire [3:0]                  wa_waddr,
-    input  wire [6:0]                  wa_wdata,
-    input  wire                        wd_we,
-    input  wire [6:0]                  wd_waddr,
-    input  wire [`SIMD*`PAIR_W-1:0]    wd_wdata,
+    // input ports (24b, Eyeriss v2 Table II)
+    input  wire                        iact_in_enable,
+    output wire                        iact_in_ready,
+    input  wire [23:0]                 iact_in_data,
+    input  wire                        wght_in_enable,
+    output wire                        wght_in_ready,
+    input  wire [23:0]                 wght_in_data,
 
     // window
     input  wire                        win_enable,
@@ -76,6 +72,14 @@ module pe_top (
 );
 
     // ---------------------------------------------------------------- SPads
+    wire        ia_we, id_we, wa_we, wd_we;
+    wire [3:0]  ia_waddr, id_waddr, wa_waddr;
+    wire [6:0]  wd_waddr;
+    wire [3:0]  ia_wdata;
+    wire [`PAIR_W-1:0]       id_wdata;
+    wire [6:0]  wa_wdata;
+    wire [`SIMD*`PAIR_W-1:0] wd_wdata;
+
     wire        i_addr_re0, i_addr_re1, i_data_re, w_addr_re0, w_addr_re1, w_data_re;
     wire [3:0]  i_addr_raddr0, i_addr_raddr1, i_data_raddr, w_addr_raddr0, w_addr_raddr1;
     wire [6:0]  w_data_raddr;
@@ -110,9 +114,35 @@ module pe_top (
     reg  [1:0] state;
 
     wire pc_win_ready, pc_win_done, ps_busy, ps_out_done;
+    wire i_loaded, w_loaded;
     wire win_fire = win_enable && win_ready;
 
-    assign win_ready = (state == S_IDLE) && pc_win_ready;
+    assign win_ready = (state == S_IDLE) && pc_win_ready && i_loaded && w_loaded;
+
+    // SPad writes from the input ports only while no SPad is being read
+    wire load_en = (state == S_OUT) || (state == S_IDLE && !win_fire);
+
+    // ---------------------------------------------------------- input ports
+    wire [3:0] i_n_cols;
+    wire [4:0] i_fill;
+    wire [4:0] w_n_cols;
+    wire [6:0] w_fill;
+
+    pe_load #(.IACT(1), .FIFO_DEPTH(2)) u_iact_in (
+        .clk(clk), .rst_n(rst_n),
+        .sparse_en(iact_sparse_en), .en(load_en), .clear(win_fire),
+        .in_enable(iact_in_enable), .in_ready(iact_in_ready), .in_data(iact_in_data),
+        .addr_we(ia_we), .addr_waddr(ia_waddr), .addr_wdata(ia_wdata),
+        .data_we(id_we), .data_waddr(id_waddr), .data_wdata(id_wdata),
+        .n_cols(i_n_cols), .fill(i_fill), .loaded(i_loaded));
+
+    pe_load #(.IACT(0), .FIFO_DEPTH(2)) u_wght_in (
+        .clk(clk), .rst_n(rst_n),
+        .sparse_en(wght_sparse_en), .en(load_en), .clear(1'b0),
+        .in_enable(wght_in_enable), .in_ready(wght_in_ready), .in_data(wght_in_data),
+        .addr_we(wa_we), .addr_waddr(wa_waddr), .addr_wdata(wa_wdata),
+        .data_we(wd_we), .data_waddr(wd_waddr), .data_wdata(wd_wdata),
+        .n_cols(w_n_cols), .fill(w_fill), .loaded(w_loaded));
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -143,9 +173,9 @@ module pe_top (
 
     pe_control u_ctrl (
         .clk(clk), .rst_n(rst_n),
-        .iact_sparse_en(iact_sparse_en), .cfg_i_n_cols(cfg_i_n_cols), .cfg_i_fill(cfg_i_fill),
+        .iact_sparse_en(iact_sparse_en), .cfg_i_n_cols(i_n_cols), .cfg_i_fill(i_fill),
         .cfg_i_dense_col_words(cfg_i_dense_col_words),
-        .wght_sparse_en(wght_sparse_en), .cfg_w_n_cols(cfg_w_n_cols), .cfg_w_fill(cfg_w_fill),
+        .wght_sparse_en(wght_sparse_en), .cfg_w_n_cols(w_n_cols), .cfg_w_fill(w_fill),
         .cfg_w_dense_col_words(cfg_w_dense_col_words),
         .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_seg(cfg_n_seg),
         .win_enable(win_fire), .win_ready(pc_win_ready), .win_done(pc_win_done),

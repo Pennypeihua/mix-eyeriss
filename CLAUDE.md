@@ -114,8 +114,12 @@ rtl/
     pe_psum.v               stage 6–7 中跟精度無關的部分：psum 讀寫（前一拍 forwarding、每列 valid bit
                             代替清零），算術全交給 mac_top（a = {iact, iact}, b = {w1, w0}）。
                             輸出：M0 個 psum 兩個一組，out = 本地 + 下面 PE 傳來的 psum（輸出時才加）。
-    pe_top.v                整合 5 spad + pe_control + pe_psum；window FSM：RUN → DRAIN → OUT。
-                            spad 載入目前是直接的寫 port（PE 輸入介面未設計）
+    pe_load.v               PE 輸入 port（iact in / weight in，24b enable/ready，Table II）+ 2 格 FIFO。
+                            封包 = header {n_cols, fill} + address beats + data beats（格式是本專題暫定，
+                            2026-10-14，之後可能改）；一拍寫一個 spad entry
+    sync_fifo.v             小型同步 FIFO（PE I/O FIFO，深度參數）
+    pe_top.v                整合 5 spad + 2 個 pe_load + pe_control + pe_psum；window FSM：RUN → DRAIN → OUT。
+                            n_cols/fill 來自封包 header；OUT 期間可先載入下一個 window 的 iact
   cluster/
     glb.v                   cluster global buffer（Eyeriss v2 是 12 KB/cluster）
     glb_control.v           GLB 讀寫控制，分 iact / psum bank
@@ -135,7 +139,7 @@ tb/
   unit/                     單一 module 測試，檔名對應 rtl 的 module + _tb
   pe/                       PE 級：1D convolution（dense 版 + sparse 版）
                             pe_conv1d_tb.v：stage 1–5 + 行為 MAC，整列 conv1d 對 golden/conv.py
-                            pe_top_conv1d_tb.v：整個 PE（含 stage 6–7、psum_in/out），對 conv1d + psum_in
+                            pe_top_conv1d_tb.v：整個 PE 只靠 port 餵資料（iact/weight 封包、psum_in/out），對 conv1d + psum_in
   cluster/                  cluster 級：一層 CONV
   top/                      系統級：完整 CONV layer + NoC 4 modes 驗證
 
@@ -150,6 +154,7 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   pe_control.py             stage 1–5 的 MAC op 序列；自我檢查 = 累加結果等於 dense window psum
   pe_psum.py                stage 6–7 + psum 輸出（local + psum_in）
   mac_top.py                mac_top 介面參考（INT8 每 lane 窮舉，signed/unsigned iact）
+  pe_load.py                PE 輸入封包的編碼 / 解析
   conv.py                   conv layer 級參考（dense + sparse + 各精度）
 
 sim/Makefile                各 testbench 的 iverilog target
