@@ -5,7 +5,7 @@
 // pe_board_top : PYNQ-Z2 top level for the single-PE self-test (PL only).
 //
 //   sysclk 125 MHz (H16) -> MMCM -> clk_pe 50 MHz
-//   btn    BTN0 = restart the MMCM and the self-test
+//   btn    BTN0 = restart the self-test (clk_pe keeps running for the ILA)
 //   sw[0]  1 = gaps and back-pressure on the PE ports
 //   sw[1]  1 = fault injection, the self-test must end in FAIL
 //   led[0] heartbeat (about 1.5 Hz, clk_pe is running)
@@ -33,7 +33,7 @@ module pe_board_top (
         .CLKOUT0_DIVIDE_F(20.000)   // 50 MHz
     ) u_mmcm (
         .CLKIN1(sysclk), .CLKFBIN(clk_fb), .CLKFBOUT(clk_fb),
-        .CLKOUT0(clk_mmcm), .LOCKED(locked), .PWRDWN(1'b0), .RST(btn),
+        .CLKOUT0(clk_mmcm), .LOCKED(locked), .PWRDWN(1'b0), .RST(1'b0),
         .CLKFBOUTB(), .CLKOUT0B(), .CLKOUT1(), .CLKOUT1B(), .CLKOUT2(), .CLKOUT2B(),
         .CLKOUT3(), .CLKOUT3B(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6()
     );
@@ -54,9 +54,10 @@ module pe_board_top (
     wire rst_n = rst_sr[15];
 
     // ------------------------------------------------------------- self-test
-    wire        busy, pass, fail;
-    wire [13:0] n_checked;
-    wire [31:0] cycles;
+    // mark_debug: keeps these nets for the ILA (otherwise unused and removed).
+    (* mark_debug = "true" *) wire        busy, pass, fail;
+    (* mark_debug = "true" *) wire [13:0] n_checked;
+    (* mark_debug = "true" *) wire [31:0] cycles;
 
     pe_board_selftest u_selftest (
         .clk(clk_pe), .rst_n(rst_n),
