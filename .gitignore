@@ -2,3 +2,8 @@ build/
 __pycache__/
 *.pyc
 ref paper/
+syn/reports/
+.Xil/
+*.jou
+*.log
+syn/pe_board/
