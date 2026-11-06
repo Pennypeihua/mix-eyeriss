@@ -18,7 +18,11 @@
 #   data        iact sparse : 2 × 12b pairs per beat (pair 0 in [11:0])
 #               iact dense  : 3 × 8b values per beat (paper), PE writes
 #                             {4'b0, value} (count fixed to 0, §IV-A)
-#               weight      : one 24b SPad word per beat (sparse and dense)
+#               weight      : one 24b SPad word per beat (sparse and dense);
+#                             dense: the PE clears both count fields (count
+#                             fixed to 0, §IV-A), whatever the beat carries.
+#                             No 3 × 8b weight beat: §III-C gives that only
+#                             for iacts (decided 2026-10-27)
 # n_cols / fill from the header replace the per-window config of csc_decode.
 # Unused fields in the last address / data beat are 0.
 # iact addresses in a packet are relative to the packet (first segment = 0).
@@ -100,6 +104,8 @@ def decode_packet(kind, beats, dense):
         for i in range(per):
             if len(words) < fill:
                 words.append((b >> (width * i)) & ((1 << width) - 1))
+    if kind == "weight" and dense:
+        words = [w & 0x0FF0FF for w in words]                   # count = 0 in both lanes
     assert pos == len(beats), "packet longer than its header says"
     return n_cols, fill, addrs, words
 
@@ -214,6 +220,10 @@ def gen_cases(kind, rng, n_random=400):
         except AssertionError:
             continue
         beats = encode_packet(kind, starts, words, fill, dense)
+        if kind == "weight" and dense and i % 2:
+            # junk in the count fields: the PE must write count = 0 anyway
+            beats = beats[:1] + [b | rng.getrandbits(4) << 8 | rng.getrandbits(4) << 20
+                                 for b in beats[1:]]
         exp = decode_packet(kind, beats, dense)
         assert exp == (len(starts), fill, [] if dense else starts, words)
         cases.append((dense, beats, exp))

@@ -216,14 +216,15 @@ def write_conv1d_vectors(out_dir, seed=0):
 #   ceil(M0/2) lines  I <in0> <in1>
 #   ceil(M0/2) lines  O <out0> <out1> <last>     out = conv1d + in (20b)
 # -----------------------------------------------------------------------------
-def write_pe_top_vectors(out_dir, seed=0):
+def write_pe_top_vectors(out_dir, seed=0, cases=None, name="pe_top_conv1d"):
     from pe_psum import psum_output
     from pe_load import encode_packet, iact_row_packets, IactRing
     from csc_encode import csc_encode_columns
     rng = random.Random(seed)
-    cases = gen_conv1d_cases(rng)
+    if cases is None:
+        cases = gen_conv1d_cases(rng)
     rng_in = random.Random(seed + 1)
-    path = Path(out_dir) / "pe_top_conv1d_vectors.hex"
+    path = Path(out_dir) / f"{name}_vectors.hex"
     m20 = (1 << 20) - 1
     n_win = 0
     with path.open("w") as f:
@@ -266,6 +267,81 @@ def write_pe_top_vectors(out_dir, seed=0):
                     f.write(f"O {a & m20:x} {b & m20:x} {int(last)}\n")
             n_win += len(c["windows"])
     return path, len(cases), n_win
+
+
+# -----------------------------------------------------------------------------
+# SIMD pad vectors for tb/pe/pe_top_simd_pad_tb.v: same format as
+# write_pe_top_vectors, but every weight column has an odd number of
+# non-zeros, so its last 24b word ends in the all-zero pad pair (§IV-B).
+# Weights are sparse (dense weights have real zero pairs too), so every gated
+# lane-1 beat is a pad. Trailer line:
+#   T <pad beats>    lane-1 gated MAC beats over the whole file
+# Directed rows: pad row = M0 = 32 (outside the 5b psum address), and pads
+# whose row is a real psum row that other columns accumulate into.
+# -----------------------------------------------------------------------------
+def _odd_weight(rng, m0, c0, s, rows=None):
+    """M0 × C0 × S weights, each (c, s) column with an odd number of
+    non-zeros; rows(c, s) may force the non-zero rows."""
+    W = [[[0] * s for _ in range(c0)] for _ in range(m0)]
+    for c in range(c0):
+        for j in range(s):
+            nz = rows(c, j) if rows else \
+                rng.sample(range(m0), rng.randrange(1, m0 + 1, 2))
+            assert len(nz) % 2 == 1
+            for m in nz:
+                W[m][c][j] = _nz(rng)
+    return W
+
+
+def gen_simd_pad_cases(rng, n_random=60):
+    cases = []
+
+    def add(x, W, u, signed, idn):
+        try:
+            windows, _ = pe_conv1d(x, W, u, idn, False)
+        except AssertionError:
+            return
+        ref = conv1d(x, W, u)
+        for e, (_, ops) in enumerate(windows):
+            assert [wrap(v) for v in psums_from_ops(ops, len(W), signed)] == \
+                [ref[m][e] for m in range(len(W))]
+        cases.append(dict(x=x, W=W, u=u, signed=signed, windows=windows, ref=ref))
+
+    # pad row = 32: last non-zero of every column in row 31
+    add(rand_iact(rng, (1, 8), 0.0, True),
+        _odd_weight(rng, 32, 1, 3, lambda c, j: [31] if j != 1 else [0, 15, 31]), 1, True, False)
+    # pad row 1, 3, 5 ... = rows the other columns accumulate into
+    add(rand_iact(rng, (2, 9), 0.0, False),
+        _odd_weight(rng, 8, 2, 3, lambda c, j: [2 * ((c + j) % 4)]), 2, False, False)
+    # one non-zero per column, M0 odd, dense iacts
+    add(rand_iact(rng, (1, 10), 0.0, True),
+        _odd_weight(rng, 7, 1, 4, lambda c, j: [j]), 1, True, True)
+    while len(cases) < n_random:
+        c0, u = rng.randint(1, 4), rng.randint(1, 4)
+        s = rng.randint(1, 16 // c0)
+        if math.ceil(s / u) > 9:
+            continue
+        m0, width = rng.randint(1, 32), s + u * rng.randint(0, 5)
+        signed = bool(rng.getrandbits(1))
+        add(rand_iact(rng, (c0, width), rng.choice([0.0, 0.3, 0.6]), signed),
+            _odd_weight(rng, m0, c0, s), u, signed, rng.random() < 0.25)
+    return cases
+
+
+def write_simd_pad_vectors(out_dir, seed=0):
+    cases = gen_simd_pad_cases(random.Random(seed))
+    n_pad = 0
+    for c in cases:
+        for _img, ops in c["windows"]:
+            for _x, lanes in ops:
+                (_r0, w0, g0), (_r1, w1, g1) = lanes
+                assert not g0 and (not g1 or w1 == 0)          # sparse weights: gated = pad
+                n_pad += g1
+    assert n_pad > 0
+    path, n_rows, n_win = write_pe_top_vectors(out_dir, seed, cases, "pe_top_simd_pad")
+    with path.open("a") as f:
+        f.write(f"T {n_pad:x}\n")
+    return path, n_rows, n_win, n_pad
 
 
 def _nz(rng):
@@ -389,3 +465,5 @@ if __name__ == "__main__":
     print(f"wrote {n_rows} conv rows / {n_win} windows / {n_ops} MAC beats -> {path}")
     path, n_rows, n_win = write_pe_top_vectors(out)
     print(f"wrote {n_rows} conv rows / {n_win} windows (with psum in/out) -> {path}")
+    path, n_rows, n_win, n_pad = write_simd_pad_vectors(out)
+    print(f"wrote {n_rows} odd-column rows / {n_win} windows / {n_pad} pad beats -> {path}")

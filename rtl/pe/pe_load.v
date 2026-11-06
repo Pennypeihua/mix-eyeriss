@@ -14,7 +14,9 @@
 //   address : sparse only; iact 6 × 4b, weight 3 × 7b per beat, low first;
 //             iact addresses are relative to the packet
 //   data    : iact sparse 2 × 12b, iact dense 3 × 8b (written as {4'b0, v}),
-//             weight 1 × 24b per beat
+//             weight 1 × 24b per beat; dense: both count fields written as 0
+//             (count fixed to 0, §IV-A). No 3 × 8b weight beat (§III-C gives
+//             it for iacts only; decided 2026-10-27).
 // The SPads have one write port: one element is written per cycle, so a beat
 // takes up to 6 cycles to unpack; the FIFO lets the next beat arrive meanwhile.
 // en: SPad writes allowed (the PE is not reading these SPads).
@@ -146,7 +148,8 @@ module pe_load #(
     assign data_waddr = IACT ? DATA_AW'(base_word + d_cnt[3:0]) : d_cnt[DATA_AW-1:0];
     assign data_wdata = dense_unpack ? {{(WORD_W-8){1'b0}}, cur[idx*8 +: 8]}
                       : IACT         ? cur[idx*12 +: WORD_W]
-                      :                cur[WORD_W-1:0];
+                      : sparse_en    ? cur[WORD_W-1:0]
+                      :                WORD_W'({4'b0, cur[19:12], 4'b0, cur[7:0]});  // dense weight: count = 0
 
     // ---------------------------------------------------------- packet end
     wire hdr_only = hdr_ok && !(sparse_en && h_ncols != 0) && h_fill == 0;
