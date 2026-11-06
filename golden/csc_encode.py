@@ -109,6 +109,17 @@ WGHT_ADDR_DEPTH, WGHT_ADDR_BITS, WGHT_DATA_DEPTH = 16, 7, 96
 SIMD = 2
 
 
+class SpadLimitError(AssertionError):
+    """The data does not fit a PE SPad. Subclass of AssertionError so callers
+    that skip non-fitting random cases with `except AssertionError` keep working."""
+
+
+def padded_pairs(csc: CSC, lanes: int = SIMD) -> int:
+    """12b pairs the data SPad stores: non-zeros + count-overflow placeholders,
+    each column padded to a multiple of `lanes` (§IV-B zero pad)."""
+    return sum(-(-(hi - lo) // lanes) * lanes for lo, hi in map(csc.col_range, range(csc.n_cols)))
+
+
 def _spad_image(csc: CSC, lanes: int, addr_depth: int, addr_bits: int, data_depth: int):
     starts, words = [], []
     for c in range(csc.n_cols):
@@ -118,10 +129,12 @@ def _spad_image(csc: CSC, lanes: int, addr_depth: int, addr_bits: int, data_dept
         starts.append(len(words))
         for w in range(0, len(pairs), lanes):
             words.append(sum(p << (PAIR_BITS * i) for i, p in enumerate(pairs[w:w + lanes])))
-    assert len(starts) <= addr_depth, f"{len(starts)} columns > addr SPad depth {addr_depth}"
-    assert len(words) <= data_depth, f"{len(words)} words > data SPad depth {data_depth}"
-    assert all(s < 1 << addr_bits for s in starts), \
-        f"start address {max(starts)} does not fit {addr_bits}b addr word"
+    if len(starts) > addr_depth:
+        raise SpadLimitError(f"{len(starts)} columns > addr SPad depth {addr_depth}")
+    if len(words) > data_depth:
+        raise SpadLimitError(f"{len(words)} words > data SPad depth {data_depth}")
+    if any(s >= 1 << addr_bits for s in starts):
+        raise SpadLimitError(f"start address {max(starts)} does not fit {addr_bits}b addr word")
     return starts, words, len(words)
 
 
@@ -137,8 +150,9 @@ def weight_spad_image(csc: CSC):
 
 # -----------------------------------------------------------------------------
 # Fig. 16 example (M0 = 4 rows, 8 columns). Letters -> 1..12 so they are non-zero.
-# Row placement reconstructed from the figure and checked against its
-# count / address vectors.
+# Row placement read off the figure (ref paper/2019_jetcas_eyerissv2.pdf,
+# p. 11) and checked against its count / address vectors. Unit test:
+# golden/test_golden.py.
 # -----------------------------------------------------------------------------
 _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l = range(1, 13)
 FIG16_MAT = [
@@ -189,7 +203,7 @@ if __name__ == "__main__":
     try:
         iact_spad_image(enc)
         raise SystemExit("FAIL (start address 16 accepted)")
-    except AssertionError:
+    except SpadLimitError:
         pass
     assert iact_spad_image(csc_encode_columns([[0, 0], [1] * 16]))[0] == [0, 0]
     print("iact start-address constraint: PASS (2/2)")

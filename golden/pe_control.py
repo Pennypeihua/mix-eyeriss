@@ -143,18 +143,15 @@ def pe_conv1d(x, W, u, iact_dense=False, wght_dense=False):
 #   P <M0 psums, 20b two's complement, hex>
 # -----------------------------------------------------------------------------
 def gen_conv1d_cases(rng, n_random=150):
+    from pe_mapping import map_pe, PEMappingError
     cases = []
 
     def add(x, W, u, signed, idn, wdn):
-        try:
-            windows, _ = pe_conv1d(x, W, u, idn, wdn)
-        except AssertionError:
+        try:            # limit checks + op stream == conv1d (golden/pe_mapping.py)
+            m = map_pe(x, W, len(W), len(x), len(W[0][0]), u, signed, idn, wdn)
+        except PEMappingError:
             return
-        ref = conv1d(x, W, u)
-        m0 = len(W)
-        for e, (_, ops) in enumerate(windows):
-            assert [wrap(v) for v in psums_from_ops(ops, m0, signed)] == [ref[m][e] for m in range(m0)]
-        cases.append(dict(x=x, W=W, u=u, signed=signed, windows=windows, ref=ref))
+        cases.append(m.as_case())
 
     # directed: AlexNet CONV1 filter row (S=11, U=4; Eyeriss v2 Table III gives
     # C0=1, M0=12 for CONV1), unsigned iacts
@@ -174,10 +171,10 @@ def gen_conv1d_cases(rng, n_random=150):
     return cases
 
 
-def write_conv1d_vectors(out_dir, seed=0):
-    rng = random.Random(seed)
-    cases = gen_conv1d_cases(rng)
-    path = Path(out_dir) / "pe_conv1d_vectors.hex"
+def write_conv1d_vectors(out_dir, seed=0, cases=None, name="pe_conv1d"):
+    if cases is None:
+        cases = gen_conv1d_cases(random.Random(seed))
+    path = Path(out_dir) / f"{name}_vectors.hex"
     n_win = n_ops = 0
     with path.open("w") as f:
         for c in cases:
@@ -294,18 +291,15 @@ def _odd_weight(rng, m0, c0, s, rows=None):
 
 
 def gen_simd_pad_cases(rng, n_random=60):
+    from pe_mapping import map_pe, PEMappingError
     cases = []
 
     def add(x, W, u, signed, idn):
         try:
-            windows, _ = pe_conv1d(x, W, u, idn, False)
-        except AssertionError:
+            m = map_pe(x, W, len(W), len(x), len(W[0][0]), u, signed, idn, False)
+        except PEMappingError:
             return
-        ref = conv1d(x, W, u)
-        for e, (_, ops) in enumerate(windows):
-            assert [wrap(v) for v in psums_from_ops(ops, len(W), signed)] == \
-                [ref[m][e] for m in range(len(W))]
-        cases.append(dict(x=x, W=W, u=u, signed=signed, windows=windows, ref=ref))
+        cases.append(m.as_case())
 
     # pad row = 32: last non-zero of every column in row 31
     add(rand_iact(rng, (1, 8), 0.0, True),

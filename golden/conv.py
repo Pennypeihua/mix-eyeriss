@@ -4,18 +4,30 @@
 #
 # Eyeriss v2 §II (also docs/plan-v0.5.md §3.3):
 #   - iact and weight are 8b fixed point; iact can be configured signed or
-#     unsigned (ReLU outputs), weight is taken as signed (Q2-b, not settled)
-#   - psums accumulate in 20b (two's complement wrap modelled by wrap())
+#     unsigned (ReLU outputs); weight is signed (project decision, 2026-10-28)
+#   - psums accumulate in 20b. The paper does not say what happens on overflow;
+#     the RTL wraps (decided 2026-11-07), modelled by wrap(). Every accumulation
+#     that wraps prints a warning and is recorded in OVERFLOW_LOG with its layer
+#     and position, so a mapping that overflows is visible.
 #
 # conv1d : one PE's work in the RS dataflow -- one filter row against one
 #          ifmap row, C0 input channels, M0 output channels, stride U
 #            out[m][e] = sum_{c,s} W[m][c][s] * x[c][e*U + s]
 # conv2d : one layer (no padding), = sum over filter rows of conv1d; used by
 #          the cluster-level testbenches later
+# conv2d_dw : depth-wise CONV (§III, Fig. 9b; MobileNet DW layers): channel
+#          groups G = C with one input and one output channel each
+#            out[c][f][e] = sum_{r,s} W[c][r][s] * x[c][f*U + r][e*U + s]
+# fc     : fully-connected layer (§III, Fig. 9c) = CONV whose filter covers the
+#          whole input (R = H, S = W), output M × 1 × 1 -> M values
+#
+# Raw 8b values: iact_value() turns an 8b iact pattern into its signed or
+# unsigned value; check_operands() rejects values outside the 8b ranges.
 #
 # INT8 only for now; INT4 / INT2 / FP16 references come with Q5 / Q6.
 
 import random
+import sys
 
 PSUM_BITS = 20
 
@@ -26,11 +38,53 @@ def wrap(v: int, bits: int = PSUM_BITS) -> int:
     return v - (1 << bits) if v >> (bits - 1) else v
 
 
+def iact_value(raw: int, signed: bool) -> int:
+    """8b iact bit pattern -> value: -128..127 (signed) or 0..255 (unsigned)."""
+    raw &= 0xFF
+    return raw - 256 if signed and raw >> 7 else raw
+
+
+def _flat(v):
+    if isinstance(v, list):
+        for e in v:
+            yield from _flat(e)
+    else:
+        yield v
+
+
+def check_operands(x, W, iact_signed: bool):
+    """iacts in the signed / unsigned 8b range, weights signed 8b."""
+    lo, hi = (-128, 127) if iact_signed else (0, 255)
+    assert all(lo <= v <= hi for v in _flat(x)), f"iact outside {lo}..{hi}"
+    assert all(-128 <= v <= 127 for v in _flat(W)), "weight outside -128..127"
+
+
+# 20b overflow record: one dict per wrapped accumulation
+#   {layer, m, f, e, c, r, s, before, product}; f, r = 0 for conv1d
+OVERFLOW_LOG = []
+OVERFLOW_PRINT_MAX = 5                  # warnings printed per layer, the rest only logged
+
+
+def _accumulate(acc: int, product: int, bits: int, layer: str, **pos) -> int:
+    """acc + product, wrapped; records and warns when it does not fit `bits`."""
+    total = acc + product
+    wrapped = wrap(total, bits)
+    if wrapped != total:
+        same_layer = sum(o["layer"] == layer for o in OVERFLOW_LOG)
+        OVERFLOW_LOG.append(dict(layer=layer, before=acc, product=product, **pos))
+        if same_layer < OVERFLOW_PRINT_MAX:
+            print(f"WARNING {bits}b overflow: layer {layer} {pos}: "
+                  f"{acc} + {product} = {total} wraps to {wrapped}", file=sys.stderr)
+        elif same_layer == OVERFLOW_PRINT_MAX:
+            print(f"WARNING layer {layer}: more overflows, see OVERFLOW_LOG", file=sys.stderr)
+    return wrapped
+
+
 def out_width(width: int, s: int, u: int) -> int:
     return (width - s) // u + 1
 
 
-def conv1d(x, W, u: int, bits: int = PSUM_BITS):
+def conv1d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv1d"):
     """x: C0 × width iacts, W: M0 × C0 × S weights. Returns M0 × E psums.
     Accumulation wraps at `bits` after every add, like the hardware."""
     c0, width = len(x), len(x[0])
@@ -43,12 +97,13 @@ def conv1d(x, W, u: int, bits: int = PSUM_BITS):
             acc = 0
             for c in range(c0):
                 for k in range(s):
-                    acc = wrap(acc + W[m][c][k] * x[c][e * u + k], bits)
+                    acc = _accumulate(acc, W[m][c][k] * x[c][e * u + k], bits, layer,
+                                      m=m, f=0, e=e, c=c, r=0, s=k)
             out[m][e] = acc
     return out
 
 
-def conv2d(x, W, u: int, bits: int = PSUM_BITS):
+def conv2d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv2d"):
     """x: C × H × Wd, W: M × C × R × S. No padding. Returns M × F × E."""
     C, H, Wd = len(x), len(x[0]), len(x[0][0])
     M, R, S = len(W), len(W[0][0]), len(W[0][0][0])
@@ -61,9 +116,24 @@ def conv2d(x, W, u: int, bits: int = PSUM_BITS):
                 for c in range(C):
                     for r in range(R):
                         for k in range(S):
-                            acc = wrap(acc + W[m][c][r][k] * x[c][f * u + r][e * u + k], bits)
+                            acc = _accumulate(acc, W[m][c][r][k] * x[c][f * u + r][e * u + k],
+                                              bits, layer, m=m, f=f, e=e, c=c, r=r, s=k)
                 out[m][f][e] = acc
     return out
+
+
+def conv2d_dw(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv2d_dw"):
+    """Depth-wise: x: C × H × Wd, W: C × R × S (one filter per channel).
+    Channel multiplier 1 (docs/baseline-deviations.md). No padding. Returns
+    C × F × E. An overflow's layer name carries the channel, its c and m are 0."""
+    assert len(W) == len(x)
+    return [conv2d([x[c]], [[W[c]]], u, bits, f"{layer} ch{c}")[0] for c in range(len(x))]
+
+
+def fc(x, W, bits: int = PSUM_BITS, layer: str = "fc"):
+    """x: C × H × Wd, W: M × C × H × Wd. Returns M outputs."""
+    assert len(W[0]) == len(x) and len(W[0][0]) == len(x[0]) and len(W[0][0][0]) == len(x[0][0])
+    return [o[0][0] for o in conv2d(x, W, 1, bits, layer)]
 
 
 def rand_iact(rng, shape, sparsity: float, signed: bool):
@@ -93,7 +163,11 @@ if __name__ == "__main__":
     # 2. 20b wrap: 255 * 127 * 40 = 1 295 400 > 2^19 - 1 = 524 287 -> wraps
     acc = conv1d([[255] * 40], [[[127] * 40]], 1)[0][0]
     assert acc == wrap(255 * 127 * 40) and acc != 255 * 127 * 40
-    print("20b wrap: PASS (1/1)")
+    assert OVERFLOW_LOG and OVERFLOW_LOG[0]["layer"] == "conv1d" and OVERFLOW_LOG[0]["s"] > 0
+    OVERFLOW_LOG.clear()
+    conv2d([[[100] * 3]], [[[[1] * 3]]], 1)
+    assert not OVERFLOW_LOG
+    print("20b wrap, overflow recorded: PASS (3/3)")
 
     # 3. conv2d == sum over filter rows of conv1d (the RS decomposition)
     n = 0
@@ -114,3 +188,31 @@ if __name__ == "__main__":
                 assert row_sum == ref[m][f], (m, f)
         n += 1
     print(f"conv2d == sum of conv1d rows: PASS ({n}/{n})")
+
+    # 4. depth-wise == conv2d with a single channel per group; FC == dot product
+    n = 0
+    for _ in range(100):
+        C, R, S, u = rng.randint(1, 4), rng.randint(1, 3), rng.randint(1, 3), rng.randint(1, 2)
+        H, Wd = R + u * rng.randint(0, 3), S + u * rng.randint(0, 3)
+        x = rand_iact(rng, (C, H, Wd), 0.3, signed=bool(rng.getrandbits(1)))
+        Wdw = rand_weight(rng, (C, R, S), 0.3)
+        out = conv2d_dw(x, Wdw, u)
+        for c in range(C):
+            assert out[c] == conv2d([x[c]], [[Wdw[c]]], u)[0]
+        M = rng.randint(1, 5)
+        Wfc = rand_weight(rng, (M, C, H, Wd), 0.3)
+        flat_x = list(_flat(x))
+        assert fc(x, Wfc) == [wrap(sum(a * b for a, b in zip(_flat(Wfc[m]), flat_x))) for m in range(M)]
+        n += 1
+    print(f"depth-wise / FC: PASS ({n}/{n})")
+
+    # 5. 8b operand ranges and raw iact patterns
+    assert iact_value(0xFF, True) == -1 and iact_value(0xFF, False) == 255
+    check_operands([[0, 255]], [[[-128, 127]]], iact_signed=False)
+    for bad in (([[-1]], [[[0]]], False), ([[128]], [[[0]]], True), ([[0]], [[[128]]], True)):
+        try:
+            check_operands(*bad)
+            raise SystemExit(f"FAIL (accepted {bad})")
+        except AssertionError:
+            pass
+    print("operand ranges: PASS (5/5)")
