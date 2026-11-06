@@ -53,4 +53,12 @@
 // PENDING (Q2-a / Q2-b) -- signed control: iact signed/unsigned is runtime
 // configurable (Eyeriss v2 §II); weight assumed always signed. No pin yet.
 
+// SETTLED (2026-11-07) -- iact router routing mode (Eyeriss v2 §III-C names the
+// four modes; the encoding is this project's). Weight router: 1b, 0 unicast,
+// 1 H multicast. Psum router: 2b {out_sel, in_sel}, see noc_mesh_psum.v.
+`define NOC_UNICAST      2'd0
+`define NOC_H_MULTICAST  2'd1
+`define NOC_V_MULTICAST  2'd2
+`define NOC_BROADCAST    2'd3
+
 `endif
