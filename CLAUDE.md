@@ -4,6 +4,23 @@
 
 ---
 
+## 0. Eyeriss v2 baseline 工作規則（之後每個任務都要遵守）
+
+1. **目標**：先完成 Eyeriss v2 INT8 baseline，規模為 192 PE、8×2 cluster，每個 cluster 有 3×4 PE。
+   多精度（INT2/4/8、FP16）等 baseline 完成後才做，**現在不要改 `mac_top` 的乘法器**。
+2. **依據**：Eyeriss v2（Chen et al., JETCAS 2019, arXiv:1807.07928）。
+   凡是規格數字，都要註明出自論文哪一節或哪個表。
+3. **不准猜**：論文沒寫的設計細節（例如 command 格式、GLB word width、20b→8b 轉換方法），
+   一律先列成「未定義項目」並停下來問使用者，不要自己決定後直接實作。
+4. **每個 step 做完就停**，回報三件事：改了哪些檔、測試結果、未定義項目清單。
+   沒有使用者確認，不要開始下一個 step。
+5. **不 fork OpenEye**，所有 RTL 都自己寫。
+6. **每個新 module 都要有 testbench**，結果要跟 golden model（沿用現有的 `golden/`）比對。
+7. **沿用專案現有的檔案結構**（`rtl/`、`syn/`、`docs/`）和 simulator flow。
+   開始之前先查清楚現有 TB 放在哪裡、用什麼方式跑。
+
+---
+
 ## 1. 這個專案在做什麼
 
 NCKU 電機系大學部專題（senior project）。目標：
@@ -59,10 +76,17 @@ NCKU 電機系大學部專題（senior project）。目標：
 
 ## 3. 目前進度
 
-- **Phase 1 Week 3**（總共 Phase 0–8，27 週）
-- 已完成：`mult_2x2.v` + testbench（窮舉 16 case 綠）、`mult_int8.v`（legacy，之後刪）、Python golden 基礎
-- 進行中：`mult_16x16_dnc.v` 骨架，MODE_INT8 先跑通
-- 下一步：Week 4 擴 MODE_FP16_MANT / MODE_INT4 / MODE_INT2
+**目前目標：Eyeriss v2 INT8 baseline**（192 PE、8×2 cluster、每 cluster 3×4 PE，見 §0）。
+
+- 已完成（PE 級，testbench 全 PASS）：
+  - 5 個 spad（`spad_1r1w` / `spad_2r1w` / `spad_psum`，Fig. 17 大小）
+  - `csc_decode`（含 RING mode）、`pe_load`（iact ring port）、`pe_control`（stage 1–5，7 級 pipeline）
+  - `pe_psum`（stage 6–7 + psum in/out）、`mac_top`（介面已凍結，INT8 placeholder）
+  - `pe_top`：整個 PE 只靠 port 跑 1D conv，window 滑動一次換一段（§IV-A），對 `golden/conv.py`
+- 已完成（NoC，testbench 全 PASS）：三種 mesh router（`noc_mesh_iact` / `weight` / `psum`，§III-C、Table II），單顆 router，還沒接成 mesh
+- 下一步：往 cluster 級整合（GLB、local NoC、`cluster_top`）。step 劃分與未定義項目要先跟使用者確認。
+- 暫停（baseline 完成後才做）：多精度 MAC。`mult_2x2.v`（已完成）、`mult_16x16_dnc.v`（只有骨架）、
+  `mult_int8.v`（legacy）先不動；`mac_top` 的乘法器維持 INT8 placeholder。
 
 完整 phase 表在 `docs/plan.md` §4。
 
@@ -130,9 +154,11 @@ rtl/
     noc_local.v             router cluster ↔ PE cluster 之間的 all-to-all
     cluster_top.v           整合 12 個 PE + GLB + local NoC
   noc/
-    noc_mesh_iact.v         iact 的 HM-NoC（4 modes）
-    noc_mesh_weight.v       weight 的 HM-NoC（4 modes）
-    noc_mesh_psum.v         psum 的 HM-NoC（只做縱向累加，不需 4 modes）
+    noc_router.v            通用 router（Fig. 11，純組合）：N_SRC/N_DST/WIDTH + route table。
+                            src ready = 所有 routed dst 的 AND；multicast 所有 dst 同一拍一起收；無 route 的 src 被擋住
+    noc_mesh_iact.v         iact router（4 src/dst，24b，4 modes），noc_router 的 wrapper
+    noc_mesh_weight.v       weight router（2 src/dst，24b，unicast / H multicast）
+    noc_mesh_psum.v         psum router（3 src/dst，40b，mode = {out_sel, in_sel}）
     noc_mode_control.v      mode selector + arbitration
   mem/
     dma_engine.v            DDR ↔ GLB 搬運（Phase 5）
@@ -141,9 +167,11 @@ rtl/
 
 tb/
   unit/                     單一 module 測試，檔名對應 rtl 的 module + _tb
+                            noc_router_tb.v：-DIACT / -DWEIGHT / -DPSUM，逐拍窮舉 + 資料流 scoreboard（back-pressure）
   pe/                       PE 級：1D convolution（dense 版 + sparse 版）
                             pe_conv1d_tb.v：stage 1–5 + 行為 MAC，整列 conv1d 對 golden/conv.py（整批 image）
                             pe_top_conv1d_tb.v：整個 PE 只靠 port 餵資料（滑動 iact 封包、psum_in/out），對 conv1d + psum_in
+                            pe_top_simd_pad_tb.v：每個 weight column 非零數為奇數（§IV-B 補零），監看 pad lane 不讀寫 psum port 1
   cluster/                  cluster 級：一層 CONV
   top/                      系統級：完整 CONV layer + NoC 4 modes 驗證
 
@@ -159,7 +187,11 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   pe_psum.py                stage 6–7 + psum 輸出（local + psum_in）
   mac_top.py                mac_top 介面參考（INT8 每 lane 窮舉，signed/unsigned iact）
   pe_load.py                PE 輸入封包的編碼 / 解析
-  conv.py                   conv layer 級參考（dense + sparse + 各精度）
+  conv.py                   conv layer 級參考：CONV / depth-wise / FC，iact signed 或 unsigned、weight signed、20b 累加
+  noc_router.py             router 逐拍模型 + route table；檢查 8×2 mesh 上每顆 PE 剛好收到一次
+  pe_mapping.py             PE 級 mapping：給定 M0/C0/S/U 產生 SPad 內容 + 期望 psum，檢查上限
+                            （M0≤32、C0·S≤16、壓縮後 weight≤192 pair），寫 pe_conv1d / pe_top TB 格式
+  test_golden.py            unittest：Fig. 16 CSC、SIMD 補零、conv、mapping 上限（python -m unittest test_golden）
 
 sim/Makefile                各 testbench 的 iverilog target
 syn/vivado_scripts/         synth_L.tcl（use_dsp=no）、synth_D.tcl、impl.tcl
