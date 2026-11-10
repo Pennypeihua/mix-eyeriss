@@ -84,7 +84,8 @@ NCKU 電機系大學部專題（senior project）。目標：
   - `pe_psum`（stage 6–7 + psum in/out）、`mac_top`（介面已凍結，INT8 placeholder）
   - `pe_top`：整個 PE 只靠 port 跑 1D conv，window 滑動一次換一段（§IV-A），對 `golden/conv.py`
 - 已完成（NoC，testbench 全 PASS）：三種 mesh router（`noc_mesh_iact` / `weight` / `psum`，§III-C、Table II），單顆 router，還沒接成 mesh
-- 下一步：往 cluster 級整合（GLB、local NoC、`cluster_top`）。step 劃分與未定義項目要先跟使用者確認。
+- 已完成（GLB，testbench 全 PASS）：`glb_cluster`（Table II，一個 cluster 合成過，還沒接 router）
+- 下一步：往 cluster 級整合（local NoC、`cluster_top`）。step 劃分與未定義項目要先跟使用者確認。
 - 暫停（baseline 完成後才做）：多精度 MAC。`mult_2x2.v`（已完成）、`mult_16x16_dnc.v`（只有骨架）、
   `mult_int8.v`（legacy）先不動；`mac_top` 的乘法器維持 INT8 placeholder。
 
@@ -149,10 +150,14 @@ rtl/
                             window 啟動 = ring 有 n_seg 段 + 上次啟動後收過 iact 封包（fresh）+ weight 已載；
                             算完就 drop 最舊段，OUT 期間載入下一段
   cluster/
-    glb.v                   cluster global buffer（Eyeriss v2 是 12 KB/cluster）
-    glb_control.v           GLB 讀寫控制，分 iact / psum bank
     noc_local.v             router cluster ↔ PE cluster 之間的 all-to-all
     cluster_top.v           整合 12 個 PE + GLB + local NoC
+  glb/
+    glb_mem.v               一個 SRAM bank，1R1W、同步讀 1 拍，RAM_STYLE 參數選 block / distributed。
+                            同一拍讀寫同一位址禁止，模擬時讀到 X
+    glb_agen.v              address generator：{base, len, stride, repeat}，欄位寬度是參數
+    glb_bank.v              bank + 讀寫 agen + 靜態 bypass（iact: off-chip → router；psum: router → off-chip，40b 原樣）
+    glb_cluster.v           GLB cluster，12 KB：iact 3×(512×24b)、psum 4×(384×40b)、3 條 weight 純接線（Table II）
   noc/
     noc_router.v            通用 router（Fig. 11，純組合）：N_SRC/N_DST/WIDTH + route table。
                             src ready = 所有 routed dst 的 AND；multicast 所有 dst 同一拍一起收；無 route 的 src 被擋住
@@ -167,6 +172,8 @@ rtl/
 
 tb/
   unit/                     單一 module 測試，檔名對應 rtl 的 module + _tb
+                            glb_tb.v：-DBANK_IACT / -DBANK_PSUM / -DCLUSTER，可加 -DRAM_LUT；遇到第一個錯誤就結束
+                            pe_load_overflow_tb.v：iact 超過 16 word 的模擬 assertion（要加 -DPE_LOAD_OVERFLOW_TEST）
                             noc_router_tb.v：-DIACT / -DWEIGHT / -DPSUM，逐拍窮舉 + 資料流 scoreboard（back-pressure）
   pe/                       PE 級：1D convolution（dense 版 + sparse 版）
                             pe_conv1d_tb.v：stage 1–5 + 行為 MAC，整列 conv1d 對 golden/conv.py（整批 image）
@@ -188,6 +195,7 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   mac_top.py                mac_top 介面參考（INT8 每 lane 窮舉，signed/unsigned iact）
   pe_load.py                PE 輸入封包的編碼 / 解析
   conv.py                   conv layer 級參考：CONV / depth-wise / FC，iact signed 或 unsigned、weight signed、20b 累加
+  glb.py                    GLB：address generator、bank 模型、config 範圍檢查
   noc_router.py             router 逐拍模型 + route table；檢查 8×2 mesh 上每顆 PE 剛好收到一次
   pe_mapping.py             PE 級 mapping：給定 M0/C0/S/U 產生 SPad 內容 + 期望 psum，檢查上限
                             （M0≤32、C0·S≤16、壓縮後 weight≤192 pair），寫 pe_conv1d / pe_top TB 格式
@@ -239,8 +247,8 @@ cd golden && python <module>.py
 
 **必須加 `-g2012`** —— 用到 SystemVerilog 的 unpacked array of nets（`wire [3:0] pp [0:7][0:7]`）。
 
-**Vivado 還沒設定**：target FPGA part 尚未決定（影響 DSP48E1 vs DSP48E2、BRAM 配置）。
-要跑 synth 前先問使用者板子型號。
+**Vivado**：評估用 part 是 `xc7z020clg400-1`；192 PE 全規模用哪塊板子待教授決定。
+腳本在 `syn/vivado_scripts/`，從 PowerShell 或 cmd 跑（從 Git Bash 跑 synth_design 會失敗）。
 
 ---
 
@@ -254,7 +262,7 @@ cd golden && python <module>.py
 | Q5 | CSC 的 count field 在多精度下怎麼定義？ | `csc_decode.v`、spad 格式 |
 | Q6 | 各精度的 SIMD 寬度（INT8=2、INT4=4、INT2=8）教授是否認可？ | `mult_16x16_dnc.v` 的輸出組裝結構 |
 | Q7 | 要不要支援 asymmetric（INT4×INT8 之類）？ | MAC mode 數量 |
-| — | Target FPGA part | Vivado 所有設定 |
+| — | 192 PE 全規模用哪塊板子（評估用 part 是 `xc7z020clg400-1`，待教授決定） | Vivado 全規模設定 |
 
 **Q6 特別重要**：還沒答覆前不要實作 INT4 / INT2 的 SIMD 輸出邏輯。
 如果是 1×（非 SIMD），那兩個 mode 跟 INT8 一樣簡單；

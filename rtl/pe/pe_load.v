@@ -31,6 +31,11 @@
 // ring_full marks a slot whose segment has 16 words (length would read 0).
 // The ring state only changes when a packet is complete (atomic commit).
 //
+// Simulation only (not in hardware, decided 2026-11-07): an iact packet that
+// would hold more than 16 words in the ring raises sim_word_overflow and stops
+// the run; in hardware it would overwrite the oldest words (addresses mod 16).
+// Compile with -DPE_LOAD_OVERFLOW_TEST to keep running and read the flag.
+//
 // IACT = 0 -- weight: a new header is taken whenever en; `loaded` drops until
 // the new packet is complete. drop / cfg_n_seg / cfg_dcw / ring_* unused.
 //
@@ -252,6 +257,38 @@ module pe_load #(
             end
         end
     end
+
+`ifndef SYNTHESIS
+    // ---------------------------------------------------------- word overflow
+    reg        sim_word_overflow = 1'b0;
+    reg  [4:0] sim_len [0:SLOTS-1];     // words in each ring slot
+    integer    sim_total = 0;           // words in the ring
+    wire [4:0] sim_drop_len = sparse_en ? sim_len[ring_head] : cfg_dcw;
+    integer    sim_before, sim_next;
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            sim_word_overflow <= 1'b0;
+            sim_total         <= 0;
+        end else if (IACT) begin
+            sim_before = (hdr_ok && h_reset) ? 0 : sim_total - (drop ? sim_drop_len : 0);
+            if (hdr_ok && sim_before + h_fill > 16) begin
+                sim_word_overflow <= 1'b1;
+                $display("ERROR t=%0t pe_load: %0d words in the ring + %0d in this packet > 16",
+                         $time, sim_before, h_fill);
+`ifndef PE_LOAD_OVERFLOW_TEST
+                $fatal(1, "pe_load: iact word overflow");
+`endif
+            end
+            if (do_addr && a_cnt != 0)
+                sim_len[(a_slot == 0) ? SLOTS - 1 : a_slot - 1] <= rel - rel_last;
+            if (commit && sparse_en && c_ncols != 0)
+                sim_len[last_slot] <= c_fill - rel_last;
+            sim_next = sim_before + (commit ? c_fill : 0);
+            sim_total <= sim_next;
+        end
+    end
+`endif
 
 endmodule
 

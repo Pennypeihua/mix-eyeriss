@@ -128,14 +128,18 @@ def stream_case(kind: str, mode: int, src_mask: int, n_words: int, rng):
 # dict {(row, col): mode}, and the sources sending in the same cycle. It raises
 #   RouteConflictError  two srcs of one router send to the same dst (the router
 #                       does not arbitrate). Use this on the Step 5 Fig. 8 table.
-#   MeshLoopError       the walk comes back to a port it is still on, or data
-#                       runs both ways between the same pair of routers
-# check_no_static_loop(): the same loop check without traffic, over the routes
-# of ALL modes together, so it covers every per-router mode mix. Having N->S
-# and S->N in one table is not a loop by itself: they are two separate chains
-# (down and up), and only a table that turns data back could join them.
-# Ready has no loop if this graph has none: src ready depends only on the
-# routed dst readys, i.e. the same edges reversed.
+#   MeshLoopError       the walk comes back to a port it is still on
+# check_no_comb_loop(): the signal dependencies of noc_router.v as a graph:
+#   src ready <- routed dst readys        e[i][j] <- src enable, src ready
+#   dst enable <- e[i][j]                 neighbour's src enable <- dst enable
+#   dst ready <- neighbour's src ready
+# A cycle in this graph is a combinational loop. Modes = None takes the routes
+# of ALL modes together, so it covers every per-router mode mix (mode is a
+# runtime input, so synthesis sees all of them too). Data running both ways
+# between two routers is not an error: each way has its own wires, and N->S and
+# S->N in one table are two separate chains unless a table turns data back.
+# PE and GLB ports end the graph: their ready is registered state
+# (sync_fifo: in_ready = count < DEPTH), it does not depend on enable.
 # -----------------------------------------------------------------------------
 ROWS, COLS = 8, 2
 
@@ -164,7 +168,7 @@ def mesh_walk(kind: str, modes, origins, routes=None):
     if no port is given. routes overrides the kind's table (negative tests).
     Returns {cluster: times its PE dst fires}."""
     table = KINDS[kind]["routes"] if routes is None else routes
-    driven, links, seen, on_path, got = {}, {}, set(), set(), {}
+    driven, seen, on_path, got = {}, set(), set(), {}
 
     def hop(row, col, src):
         node = (row, col, src)
@@ -183,10 +187,6 @@ def mesh_walk(kind: str, modes, origins, routes=None):
                 got[(row, col)] = got.get((row, col), 0) + 1
             nxt = _next_hop(row, col, dst)
             if nxt:
-                pair = frozenset(((row, col), nxt[:2]))
-                links.setdefault(pair, (row, col))
-                if links[pair] != (row, col):
-                    raise MeshLoopError(f"routers {(row, col)} and {nxt[:2]}: data both ways")
                 hop(*nxt)
         on_path.discard(node)
 
@@ -195,33 +195,47 @@ def mesh_walk(kind: str, modes, origins, routes=None):
     return got
 
 
-def check_no_static_loop(kind: str, routes=None):
-    """Raises MeshLoopError if the routes of all modes together contain a cycle.
-    Returns the number of edges checked."""
+def check_no_comb_loop(kind: str, modes=None, routes=None):
+    """Raises MeshLoopError if the ready / enable dependencies contain a cycle.
+    modes: None = all modes together, int = one mode everywhere, dict = per router.
+    Returns the number of dependency edges checked."""
     table = KINDS[kind]["routes"] if routes is None else routes
-    edges = {}
+    deps = {}
+
+    def dep(signal, on):
+        deps.setdefault(signal, set()).add(on)
+
     for r, c in itertools.product(range(ROWS), range(COLS)):
-        for routing in table.values():
+        if modes is None:
+            tables = list(table.values())
+        else:
+            tables = [table[modes if isinstance(modes, int) else modes[(r, c)]]]
+        for routing in tables:
             for src, dsts in routing.items():
                 for dst in dsts:
+                    dep(("src_ready", r, c, src), ("dst_ready", r, c, dst))
+                    dep(("e", r, c, src, dst), ("src_enable", r, c, src))
+                    dep(("e", r, c, src, dst), ("src_ready", r, c, src))
+                    dep(("dst_enable", r, c, dst), ("e", r, c, src, dst))
                     nxt = _next_hop(r, c, dst)
                     if nxt:
-                        edges.setdefault((r, c, src), set()).add(nxt)
-    done, on_path = set(), set()
+                        dep(("dst_ready", r, c, dst), ("src_ready", *nxt))
+                        dep(("src_enable", *nxt), ("dst_enable", r, c, dst))
+    done, path = set(), []
 
-    def visit(node):
-        if node in on_path:
-            raise MeshLoopError(f"{kind}: static route loop through {node}")
-        if node not in done:
-            on_path.add(node)
-            for nxt in edges.get(node, ()):
-                visit(nxt)
-            on_path.discard(node)
-            done.add(node)
+    def visit(signal):
+        if signal in path:
+            raise MeshLoopError(f"{kind}: combinational loop {path[path.index(signal):] + [signal]}")
+        if signal not in done:
+            path.append(signal)
+            for on in deps.get(signal, ()):
+                visit(on)
+            path.pop()
+            done.add(signal)
 
-    for node in list(edges):
-        visit(node)
-    return sum(len(v) for v in edges.values())
+    for signal in list(deps):
+        visit(signal)
+    return sum(len(v) for v in deps.values())
 
 
 def mesh_delivery(kind: str, mode: int, origin):
@@ -376,21 +390,31 @@ if __name__ == "__main__":
                     mesh_walk(kind, mode, [(*c, src)])
                     n += 1
     print(f"every mode × origin × src, no loop: PASS ({n}/{n})")
-    n = sum(check_no_static_loop(kind) for kind in KINDS)
-    print(f"all modes together, no static loop: PASS ({n} edges)")
+    n = 0
+    for kind, k in KINDS.items():
+        n += check_no_comb_loop(kind)                            # all modes together
+        for mode in k["routes"]:
+            n += check_no_comb_loop(kind, mode)
+    print(f"ready / enable dependency graphs, no loop: PASS ({n} edges)")
 
-    # the checks do fire: a table that turns data back, and data both ways
+    # the checks do fire: tables that turn data back
     u_turn = {0: {GLB: [S], N: [N], S: [S]}}
-    for fn, args in ((check_no_static_loop, ("iact", u_turn)),
-                     (mesh_walk, ("iact", 0, [(2, 0)], u_turn)),
-                     (mesh_walk, ("iact", {c: int(c[0] == 3) for c in clusters}, [(2, 0), (3, 0)],
-                                  {0: {GLB: [S], S: [PE]}, 1: {GLB: [N], N: [PE]}}))):
+    for fn, args, kw in ((check_no_comb_loop, ("iact",), dict(routes=u_turn)),
+                         (check_no_comb_loop, ("weight",), dict(routes={0: {H: [H]}})),
+                         (mesh_walk, ("iact", 0, [(2, 0, S)], u_turn), {})):
         try:
-            fn(*args)
+            fn(*args, **kw)
             raise SystemExit(f"FAIL (no MeshLoopError for {args})")
         except MeshLoopError:
             pass
     print("loop checks fire on bad tables: PASS (3/3)")
+
+    # data both ways between two routers is legal: separate wires, no cycle
+    both = {0: {GLB: [S], S: [PE]}, 1: {GLB: [N], N: [PE]}}
+    per_row = {c: int(c[0] == 3) for c in clusters}
+    assert set(mesh_walk("iact", per_row, [(2, 0), (3, 0)], both)) == {(2, 0), (3, 0)}
+    check_no_comb_loop("iact", per_row, both)
+    print("both ways between two routers, no error: PASS (2/2)")
 
     out = Path(__file__).resolve().parent.parent / "build"
     out.mkdir(exist_ok=True)
