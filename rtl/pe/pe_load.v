@@ -31,10 +31,14 @@
 // ring_full marks a slot whose segment has 16 words (length would read 0).
 // The ring state only changes when a packet is complete (atomic commit).
 //
-// Simulation only (not in hardware, decided 2026-11-07): an iact packet that
-// would hold more than 16 words in the ring raises sim_word_overflow and stops
-// the run; in hardware it would overwrite the oldest words (addresses mod 16).
-// Compile with -DPE_LOAD_OVERFLOW_TEST to keep running and read the flag.
+// Simulation only (not in hardware, decided 2026-11-07 / 11-11): a header that
+// would overfill a SPad (Eyeriss v2 §IV-A, Fig. 17) raises sim_limit_error and
+// stops the run. In hardware it would overwrite the oldest entries.
+//   iact addr   9 : segments in the ring after the packet
+//   iact data  16 : words in the ring after the packet
+//   weight addr 16 : columns of a sparse packet
+//   weight data 96 : words of a packet
+// Compile with -DSPAD_LIMIT_TEST to keep running and read the flag.
 //
 // IACT = 0 -- weight: a new header is taken whenever en; `loaded` drops until
 // the new packet is complete. drop / cfg_n_seg / cfg_dcw / ring_* unused.
@@ -259,8 +263,8 @@ module pe_load #(
     end
 
 `ifndef SYNTHESIS
-    // ---------------------------------------------------------- word overflow
-    reg        sim_word_overflow = 1'b0;
+    // ---------------------------------------------------------- SPad limits
+    reg        sim_limit_error = 1'b0;
     reg  [4:0] sim_len [0:SLOTS-1];     // words in each ring slot
     integer    sim_total = 0;           // words in the ring
     wire [4:0] sim_drop_len = sparse_en ? sim_len[ring_head] : cfg_dcw;
@@ -268,18 +272,20 @@ module pe_load #(
 
     always @(posedge clk) begin
         if (!rst_n) begin
-            sim_word_overflow <= 1'b0;
-            sim_total         <= 0;
-        end else if (IACT) begin
+            sim_limit_error <= 1'b0;
+            sim_total       <= 0;
+        end else if (!IACT) begin
+            if (hdr_ok && sparse_en && h_ncols > 16)
+                sim_limit(1'b1, $sformatf("weight addr SPad: %0d columns > 16", h_ncols));
+            if (hdr_ok && h_fill > 96)
+                sim_limit(1'b1, $sformatf("weight data SPad: %0d words > 96", h_fill));
+        end else begin
             sim_before = (hdr_ok && h_reset) ? 0 : sim_total - (drop ? sim_drop_len : 0);
-            if (hdr_ok && sim_before + h_fill > 16) begin
-                sim_word_overflow <= 1'b1;
-                $display("ERROR t=%0t pe_load: %0d words in the ring + %0d in this packet > 16",
-                         $time, sim_before, h_fill);
-`ifndef PE_LOAD_OVERFLOW_TEST
-                $fatal(1, "pe_load: iact word overflow");
-`endif
-            end
+            if (hdr_ok && live_after > SLOTS)
+                sim_limit(1'b1, $sformatf("iact addr SPad: %0d segments > %0d", live_after, SLOTS));
+            if (hdr_ok && sim_before + h_fill > 16)
+                sim_limit(1'b1, $sformatf("iact data SPad: %0d words in the ring + %0d in this packet > 16",
+                                          sim_before, h_fill));
             if (do_addr && a_cnt != 0)
                 sim_len[(a_slot == 0) ? SLOTS - 1 : a_slot - 1] <= rel - rel_last;
             if (commit && sparse_en && c_ncols != 0)
@@ -288,6 +294,16 @@ module pe_load #(
             sim_total <= sim_next;
         end
     end
+
+    task sim_limit(input bit hit, input string msg);
+        if (hit) begin
+            sim_limit_error <= 1'b1;
+            $display("ERROR t=%0t pe_load: %s", $time, msg);
+`ifndef SPAD_LIMIT_TEST
+            $fatal(1, "pe_load: SPad limit");
+`endif
+        end
+    endtask
 `endif
 
 endmodule

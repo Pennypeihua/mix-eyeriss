@@ -86,6 +86,8 @@ NCKU 電機系大學部專題（senior project）。目標：
 - 已完成（NoC，testbench 全 PASS）：三種 mesh router（`noc_mesh_iact` / `weight` / `psum`，§III-C、Table II），單顆 router，還沒接成 mesh
 - 已完成（GLB，testbench 全 PASS）：`glb_cluster`（Table II，一個 cluster 合成過，還沒接 router）
 - 下一步：往 cluster 級整合（local NoC、`cluster_top`）。step 劃分與未定義項目要先跟使用者確認。
+- 未驗證：U7/U10 的 SPad 上限 assertion 包在 `ifndef SYNTHESIS` 裡，還沒用合成確認硬體不受影響。
+  下次合成 `pe_top` 時，確認 LUT 和 FF 仍是 2,237 和 1,169（`syn/reports/pe_top_xc7z020clg400-1/util.rpt`，加 assertion 之前）。
 - 暫停（baseline 完成後才做）：多精度 MAC。`mult_2x2.v`（已完成）、`mult_16x16_dnc.v`（只有骨架）、
   `mult_int8.v`（legacy）先不動；`mac_top` 的乘法器維持 INT8 placeholder。
 
@@ -173,7 +175,7 @@ rtl/
 tb/
   unit/                     單一 module 測試，檔名對應 rtl 的 module + _tb
                             glb_tb.v：-DBANK_IACT / -DBANK_PSUM / -DCLUSTER，可加 -DRAM_LUT；遇到第一個錯誤就結束
-                            pe_load_overflow_tb.v：iact 超過 16 word 的模擬 assertion（要加 -DPE_LOAD_OVERFLOW_TEST）
+                            spad_limit_tb.v：五個 SPad 上限的模擬 assertion，各測剛好等於和超過 1（要加 -DSPAD_LIMIT_TEST）
                             noc_router_tb.v：-DIACT / -DWEIGHT / -DPSUM，逐拍窮舉 + 資料流 scoreboard（back-pressure）
   pe/                       PE 級：1D convolution（dense 版 + sparse 版）
                             pe_conv1d_tb.v：stage 1–5 + 行為 MAC，整列 conv1d 對 golden/conv.py（整批 image）

@@ -36,7 +36,10 @@ D1 的影響只在功耗，不影響結果：被 gate 的 lane 不讀也不寫 p
 | B18 | GLB 的記憶體實作 | 同一份 RTL，`RAM_STYLE` 參數切換，預設 block。一個 cluster 的合成結果見下面 | 論文是 ASIC SRAM | 2026-11-07 | `syn/vivado_scripts/synth_glb.tcl` |
 | B19 | GLB bypass | 每個 bank 一個靜態 bit。iact：off-chip → router，bank 不動作。psum：router → off-chip，寫入不動作，讀取照常（最後一趟要讀回存的 psum）。沒有地方去的資料 ready = 0，不丟棄 | §II、§III-C 只說可接 off-chip | 2026-11-07 | `glb_bank.v`、`glb_tb` |
 | B20 | weight 通道 | `rtl/glb/` 留 3 條純接線，off-chip → weight router，不存（§II、§III-C-2） | 接線位置跟論文一致 | 2026-11-07 | `glb_cluster.v` |
-| B21 | `pe_load` iact 超過 16 word | 只在模擬加 assertion（`ifndef SYNTHESIS`，超過就 `$fatal`），硬體不檢查。硬體真的收到會蓋掉舊資料（位址 mod 16），由 golden 擋（B12） | 使用者決定 | 2026-11-07 | `pe_load.v`、`pe_load_overflow_tb` |
+| B21 | SPad 上限的檢查 | 五個 SPad 都只在模擬檢查（`ifndef SYNTHESIS`，超過就 `$fatal`），硬體不檢查：iact addr 9 段、iact data 16 word（含 ring 裡已有的）、weight addr 16 行（sparse）、weight data 96 word（`pe_load`），psum M0 ≤ 32（`pe_psum`）。硬體真的收到會蓋掉舊資料，由 golden 擋（B5、B12） | 使用者決定；上限出自 §IV-A、Fig. 17 | 2026-11-11 | `pe_load.v`、`pe_psum.v`、`spad_limit_tb`（每個上限各測剛好等於、超過 1） |
+| B22 | psum 何時存 GLB、何時送 off-chip（原 U8） | config 每層只下一次，但要能寫明「前面幾趟的 psum 存 GLB，最後一趟改送 off-chip」，由硬體的趟數計數器自動切換。欄位怎麼排在 Step 5 定。目前 `glb_bank` 的 bypass 還是靜態 bit，Step 5 改 | §II：psum 一律存 GLB，只有最終 output 跳過 GLB；§II 的 command 整層靜態不變 | 2026-11-11 | （Step 5） |
+| B23 | 一個 tile 的 psum 放不放得下 GLB | 每個 psum bank 在趟與趟之間存的 psum ≤ 384 word × 2 = 768 個，最多 4 個 bank；放不下就報錯。因為 psum bank 沒有通往 off-chip 的路（B19），中途不能搬出去 | 使用者決定 | 2026-11-11 | `golden/glb.py` `check_psum_tile` |
+| B24 | address generator 欄位寬度（原 U9） | 預設 ADDR 9b、LEN 10b、STRIDE 9b、REPEAT 8b，**暫定**。超出欄位範圍時 golden 報錯，不截斷 | 使用者同意暫定值；論文沒寫 | 2026-11-11 | `golden/glb.py` `check_agen`、`glb_agen.v` |
 | B12 | iact 實際要存的 word 超過 16 | 報錯，不自動截斷。C0·S ≤ 16 是 window 大小（§IV-A），另外實際存的 word 也要 ≤ 16（SPad 16×12b，Fig. 17）。因為整段存（下面的算式），實際存的可能比 C0·S 多 | SPad 只有 16 格 | 2026-11-07 | `golden/pe_mapping.py`、`test_golden.py` `test_iact_window_stored_words` |
 | B13 | 20b 累加溢位 | RTL wrap（二補數）。golden 的 conv 參考遇到溢位印 warning，並在 `OVERFLOW_LOG` 記下 layer 和位置（m、f、e、c、r、s） | §II 只說 20b 累加，沒寫溢位 | 2026-11-07 | `golden/conv.py`、`test_golden.py` |
 | B14 | depth-wise 的 channel multiplier | 假設為 1（每個 channel 一個 filter） | §III 只說 DW 層沒有 input / output channel 可以 tiling，沒寫更一般的情況 | 2026-11-07 | `golden/conv.py` `conv2d_dw` |
@@ -58,9 +61,6 @@ B18 的合成結果（`xc7z020clg400-1`，一個 `glb_cluster`，OOC，只到 sy
 | U4 | 一個 PE column 最下面那顆 PE 的 `psum_in` 由誰餵 0：PE 內加 bypass，還是 cluster 級接常數 0。目前 `psum_out_enable = o_valid && psum_in_enable`（`pe_psum.v`），每顆 PE 都一定要收到 `psum_in` | Step 4 |
 | U5 | 8×2 mesh 邊界 router 沒接東西的 dst（例如最上面一列的 N）怎麼處理，否則 V multicast / broadcast 會卡住。兩個做法選一個：(a) 邊界的 ready 接 1；(b) 邊界 router 的 route table 不 enable 這些 dst | mesh 整合時 |
 | U6 | router 之間要不要加 pipeline 暫存器。論文只說 router 主要是 mux（§III-C），目前純組合（B9） | Step 5 合成看 timing 後 |
-| U8 | B19 的 bypass 是「每層設定一次」，但一層若要分很多趟，前面幾趟 psum 要存 GLB、最後一趟才送 off-chip，bypass 要在同一層內切換。RTL 可以在 bank 閒置時切（`glb_tb` 有測），但這跟「每層一次」不同 | Step 5 定 config 時 |
-| U9 | address generator 的欄位預設寬度：ADDR 9b、LEN 10b、STRIDE 9b、REPEAT 8b。REPEAT 8b 是我暫定的（最多 255 趟），論文沒有依據 | Step 5 定 config 時 |
-| U10 | `pe_load` 的 weight 封包沒有對應的模擬檢查（SPad 96 word）。B21 只決定 iact | 待使用者決定 |
 
 ## 附註
 

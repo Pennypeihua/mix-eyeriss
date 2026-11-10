@@ -30,6 +30,10 @@
 //
 // SIMD-2 operand packing for mac_top: a = {iact, iact}, b = {w1, w0}.
 //
+// Simulation only (decided 2026-11-11): cfg_m0 > 32 (psum SPad 32 × 20b,
+// Eyeriss v2 §IV-A) at win_clear or out_start raises sim_limit_error and stops
+// the run. Compile with -DSPAD_LIMIT_TEST to keep running and read the flag.
+//
 // Reference: golden/pe_psum.py
 // -----------------------------------------------------------------------------
 
@@ -224,6 +228,21 @@ module pe_psum (
     assign ps_raddr0 = out_active ? {out_pair[3:0], 1'b0} : in_row[0 +: 5];
     assign ps_re1    = out_active ? out_rd : rd_c[1];
     assign ps_raddr1 = out_active ? {out_pair[3:0], 1'b1} : in_row[RW +: 5];
+
+`ifndef SYNTHESIS
+    reg sim_limit_error = 1'b0;
+    always @(posedge clk) begin
+        if (!rst_n)
+            sim_limit_error <= 1'b0;
+        else if ((win_clear || out_start) && cfg_m0 > 32) begin
+            sim_limit_error <= 1'b1;
+            $display("ERROR t=%0t pe_psum: psum SPad: M0 = %0d > 32", $time, cfg_m0);
+`ifndef SPAD_LIMIT_TEST
+            $fatal(1, "pe_psum: SPad limit");
+`endif
+        end
+    end
+`endif
 
 endmodule
 

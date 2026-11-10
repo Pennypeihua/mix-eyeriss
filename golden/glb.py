@@ -33,7 +33,8 @@ IACT = dict(depth=512, width=24, name="iact")
 PSUM = dict(depth=384, width=40, name="psum")
 WEIGHT_WIDTH = 24
 N_IACT, N_PSUM, N_WEIGHT = 3, 4, 3
-ADDR_W, LEN_W, STRIDE_W, REPEAT_W = 9, 10, 9, 8     # default field widths
+ADDR_W, LEN_W, STRIDE_W, REPEAT_W = 9, 10, 9, 8     # default field widths, provisional (U9)
+PSUMS_PER_WORD = 2                                   # 40b psum word = two 20b psums
 
 
 class GLBConfigError(ValueError):
@@ -48,6 +49,18 @@ def check_agen(depth, base, length, stride, repeat):
             raise GLBConfigError(f"{name} = {v} does not fit {w}b")
     if length and repeat and base + (repeat - 1) * stride + length > depth:
         raise GLBConfigError(f"last address {base + (repeat - 1) * stride + length - 1} >= depth {depth}")
+
+
+def check_psum_tile(psums_per_bank):
+    """A tile's psums must fit the psum banks: psums cannot leave the GLB until
+    the last pass (§II; a psum bank has no path to off-chip, B19).
+    psums_per_bank: psums each psum bank holds between passes (<= 4 banks)."""
+    if len(psums_per_bank) > N_PSUM:
+        raise GLBConfigError(f"{len(psums_per_bank)} psum banks > {N_PSUM}")
+    for i, n in enumerate(psums_per_bank):
+        words = -(-n // PSUMS_PER_WORD)
+        if words > PSUM["depth"]:
+            raise GLBConfigError(f"psum bank {i}: {n} psums = {words} words > {PSUM['depth']}")
 
 
 def agen_addrs(base, length, stride, repeat):
@@ -296,6 +309,18 @@ if __name__ == "__main__":
             bad += 1
     assert bad == 5
     print("config range errors: PASS (7/7)")
+
+    # 3b. a tile's psums fit the psum banks: 768 per bank (384 × 2), 4 banks
+    check_psum_tile([768, 768, 768, 768])
+    check_psum_tile([767, 1])
+    bad = 0
+    for tile in ([769], [768] * 5, [0, 0, 0, 1000]):
+        try:
+            check_psum_tile(tile)
+        except GLBConfigError:
+            bad += 1
+    assert bad == 3
+    print("psum tile fits the GLB: PASS (5/5)")
 
     # 4. the bank model: bypass and held words
     rng = random.Random(0)

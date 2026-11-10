@@ -9,6 +9,10 @@
 //
 // active && advance moves to the next address; active drops after the last one.
 //
+// The field widths are parameters; the defaults (9 / 10 / 9 / 8) are
+// provisional (docs/baseline-deviations.md U9). Fields are never truncated:
+// golden check_agen rejects a config that does not fit.
+//
 // Reference: golden/glb.py (agen_addrs); range checks are golden check_agen.
 // -----------------------------------------------------------------------------
 
