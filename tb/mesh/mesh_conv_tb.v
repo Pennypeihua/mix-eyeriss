@@ -12,6 +12,9 @@
 // Checks: every cluster's off-chip outputs equal the golden words in order;
 // no noc_local sim_error; no GLB read ahead of its write run, or same-cycle
 // read / write of one address. Random gaps on the off-chip side.
+// STATS (U16): mean cycles per used PE while the iacts of a pass are read and
+// computed -- compute (RUN + DRAIN), output (OUT), iact wait, other. They read
+// every PE's state each cycle; +no_stats turns them off to save simulation time.
 // The first error prints FAIL and ends the run.
 // Generate first:  python golden/mesh.py
 // -----------------------------------------------------------------------------
@@ -27,7 +30,7 @@
 
 module mesh_conv_tb;
 
-    localparam NC = `ROWS * `COLS, CFG_W = 36, MAX = 512, TIMEOUT = 20000;
+    localparam NC = `ROWS * `COLS, CFG_W = 36, MAX = 512;
     localparam NI = 10;                     // per cluster: 0-2 iact, 3-5 weight, 6-9 bias
 
     logic clk = 1'b0, rst_n = 1'b0;
@@ -139,6 +142,49 @@ module mesh_conv_tb;
         end
     endgenerate
 
+    // ------------------------------------------------------------- U16 stats
+    logic   measure = 1'b0, no_stats = 1'b0;
+    integer st_c [0:NC*12-1], st_o [0:NC*12-1], st_w [0:NC*12-1], st_x [0:NC*12-1], st_cycles = 0;
+    generate
+        for (gk = 0; gk < NC; gk = gk + 1) begin : g_st
+            for (g = 0; g < 12; g = g + 1) begin : g_pe
+                always @(posedge clk) if (measure && !no_stats) begin
+                    case (dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.state)
+                        2'd1, 2'd2: st_c[gk*12 + g] = st_c[gk*12 + g] + 1;
+                        2'd3:       st_o[gk*12 + g] = st_o[gk*12 + g] + 1;
+                        default:
+                            if (!(dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.i_fresh &&
+                                  dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.i_live >=
+                                  dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.cfg_n_seg))
+                                st_w[gk*12 + g] = st_w[gk*12 + g] + 1;
+                            else
+                                st_x[gk*12 + g] = st_x[gk*12 + g] + 1;
+                    endcase
+                end
+            end
+        end
+    endgenerate
+    always @(posedge clk) if (measure && !no_stats) st_cycles = st_cycles + 1;
+
+    task automatic stats_clear();
+        for (int p = 0; p < NC*12; p = p + 1) begin st_c[p] = 0; st_o[p] = 0; st_w[p] = 0; st_x[p] = 0; end
+        st_cycles = 0;
+    endtask
+
+    task automatic stats_print();
+        integer k, p, c = 0, o = 0, w = 0, x = 0, n = 0;
+        if (!no_stats) begin
+        for (k = 0; k < NC; k = k + 1)
+            for (p = 0; p < 4 * used_rows[k]; p = p + 1) begin
+                c = c + st_c[k*12 + p];  o = o + st_o[k*12 + p];  w = w + st_w[k*12 + p];  x = x + st_x[k*12 + p];
+                n = n + 1;
+            end
+        if (n == 0) n = 1;
+        $display("STATS layer %0d: %0d measured cycles, %0d used PEs, mean compute %0d, output %0d, iact wait %0d, other %0d",
+                 n_layers, st_cycles, n, c / n, o / n, w / n, x / n);
+        end
+    endtask
+
     // ------------------------------------------------------------- streams
     string  vec_file;
     integer fd, r, n_checked = 0, n_layers = 0, n_out = 0, n_cycles = 0;
@@ -151,6 +197,7 @@ module mesh_conv_tb;
     integer o_n [0:NC*4-1], o_ptr [0:NC*4-1];
     integer used_rows [0:NC-1], do_bias [0:NC-1], psum_rd [0:NC-1], psum_wr [0:NC-1];
     integer in_pct = 75, out_pct = 60;
+    integer timeout_cycles = 20000;      // per wait; +timeout=N (8×2: a layer takes ~500 cycles)
 
     task automatic fail(input string msg);
         $display("ERROR t=%0t layer %0d: %s", $time, n_layers, msg);
@@ -219,7 +266,7 @@ module mesh_conv_tb;
             if (|l_err) fail($sformatf("noc_local sim_error (clusters %b)", l_err));
             cyc = cyc + 1;
             n_cycles = n_cycles + 1;
-            if (cyc > TIMEOUT) fail($sformatf("timeout waiting for condition %0d", cond));
+            if (cyc > timeout_cycles) fail($sformatf("timeout waiting for condition %0d", cond));
             done = 1'b1;
             for (s = 0; s < NC*NI; s = s + 1) begin
                 act = (s % NI < 3) ? kinds[0] : (s % NI < 6) ? kinds[1] : kinds[2];
@@ -280,6 +327,7 @@ module mesh_conv_tb;
         rst_n = 1'b1;
         for (s = 0; s < NC*NI; s = s + 1) begin i_n[s] = 0; i_ptr[s] = 0; end
         for (s = 0; s < NC*4; s = s + 1) o_ptr[s] = 0;
+        stats_clear();
 
         for (k = 0; k < NC; k = k + 1) for (s = 0; s < 4; s = s + 1) read_stream(k*NI + 6 + s);
         @(negedge clk);
@@ -311,8 +359,11 @@ module mesh_conv_tb;
                 if (psum_wr[k] && q != P - 1) psum_wr_start[k*4 +: 4] = 4'hf;
             end
             iact_rd_start = {NC*3{1'b1}};
+            measure = 1'b1;
             run(3'b000, q == P - 1 ? 5 : 4);
+            measure = 1'b0;
         end
+        stats_print();
         n_checked = n_checked + 1;
         for (s = 0; s < NC*4; s = s + 1)
             if (o_ptr[s] != o_n[s]) fail($sformatf("cluster %0d bank %0d: %0d outputs, expected %0d", s / 4, s % 4, o_ptr[s], o_n[s]));
@@ -324,6 +375,8 @@ module mesh_conv_tb;
         if (!$value$plusargs("vec=%s", vec_file)) vec_file = "build/mesh_2x1_vectors.hex";
         if ($value$plusargs("in_pct=%d", in_pct)) ;
         if ($value$plusargs("out_pct=%d", out_pct)) ;
+        no_stats = $test$plusargs("no_stats");
+        if ($value$plusargs("timeout=%d", timeout_cycles)) ;
         fd = $fopen(vec_file, "r");
         if (fd == 0) fail("cannot open vectors");
         r = $fscanf(fd, " %c", tag);

@@ -20,7 +20,9 @@
 | 4 | cluster 整合：`noc_local`、`cluster_top`、整層 CONV | 完成 | `a55b7ae` |
 | — | Step 4 審查：deadlock 檢查、mutation 測資、PE 拍數 | 完成 | `c3df7bc` |
 | 5 | 2×1 垂直 mesh | 完成 | `8c34d03` |
-| 5 | 1×2 水平 mesh | 完成 | 未 commit |
+| 5 | 1×2 水平 mesh | 完成 | `68f2dd3` |
+| — | `.gitattributes`（LF） | 完成 | `0bf1b03` |
+| 5 | 8×2 mesh（只做模擬） | 完成 | 未 commit |
 | — | `noc_router` 的改名（使用者修改）和 TB 跟著改 | 完成 | `40f186b` |
 
 更早（這個 session 之前）：單顆 PE 板上驗證，見最後一節。
@@ -173,7 +175,7 @@ RTL mutation（改壞 RTL，跑原本的測資）：
 
 ## Step 5：mesh（進行中）
 
-做到 1×2 水平為止；8×2 還沒開始（只做模擬），controller 和 command 格式在 Step 6。
+2×1、1×2、8×2 都做完了；controller 和 command 格式在 Step 6。
 
 **決定：** Fig. 8 的對應表（B34）、邊界 ready 接 1 和 dead end 檢查（B35）、跨 cluster 的 psum 鏈只允許 P = 1（B36）、送資料固定依 window 交錯（B37）、psum 不走水平（B38）、Fig. 9 的 weight 傳法（B39）、router 之間先不加 pipeline（U6）。
 
@@ -215,6 +217,29 @@ RTL mutation（改壞 RTL，跑原本的測資）：
 | iact H 的 ready 不看鄰居、接 1（RTL） | PASS | FAIL：`sim_error` | PASS | PASS |
 
 最後一列只有 8e 抓到。資料能被吃掉的前提是「鄰居沒 ready、自己這邊有 ready」，8c 的兩個 cluster 收資料的節奏一樣，所以碰不到這種情況。
+
+**8×2（Table II 的規模，只做模擬）：** `mesh_conv_tb -DROWS=8 -DCOLS=2`，同一份 `mesh_top`
+
+| 情況 | 結果 | 模擬時間 |
+|---|---|---|
+| 9c FC：iact broadcast 到 192 顆 PE（mask 全開），weight unicast | PASS (345/345)，256 個輸出 word，344 拍 | 16.5 s |
+| 9a CONV：iact interleaved（經 H 到兩個 column），weight grouped | PASS (282/282)，1024，281 拍 | 23.5 s |
+| psum 鏈跨 4 個 cluster：R = S = 11、U = 4、P = 1，4 條鏈 | PASS (493/493)，384，492 拍 | 31.9 s |
+| 9b DW：weight 每列 H multicast，iact unicast | PASS (165/165)，256，164 拍 | 9.8 s |
+
+**模擬時間（實測，取代之前約 17 ms/拍的推估）：**
+- 8×2 編譯 8.2 s，啟動約 5.5 s；每拍實際約 48–65 ms，比推估慢約 3–4 倍。
+- 4 個 case 分開跑總共約 82 s。
+- 4 個 case 放在同一個檔案連著跑（回歸裡的跑法，有開統計）是 140 s；含 8×2 在內，整個回歸約 8 分鐘（482 s）。
+- 加 `+no_stats`：9c 16.6 s、9a 22.6 s、鏈 31.6 s、9b 9.4 s，只省 1–4%，所以大部分時間不在統計上。
+
+**STATS（每顆用到的 PE 平均拍數，範圍是每趟讀 iact 到算完）：** 9c 73 拍裡計算 31、輸出 10、等 iact 29；9a 159 拍裡 75 / 45 / 34；鏈 254 拍裡 123 / 78 / 47；9b 86 拍裡 40 / 19 / 22。
+
+| Mutation | 結果 |
+|---|---|
+| broadcast 時某個 cluster 的 router mode 設錯（測資：9c 時 (5,1) 的 plane 0 留在 unicast） | FAIL：逾時（要加 `+timeout=2000`，預設 20000 拍在 8×2 要跑 6 分鐘左右） |
+| psum 鏈中間 cluster 的 mode 設錯（測資：鏈 0 第 2 個 cluster 改成送進自己的 GLB） | FAIL：那個 cluster 多出輸出 |
+| iact H 的 ready 不看鄰居、接 1（RTL） | 9a FAIL（`sim_error`）；9c PASS（跟 1×2 一樣，同步收資料時碰不到） |
 
 ---
 
