@@ -86,7 +86,7 @@ NCKU 電機系大學部專題（senior project）。目標：
 - 已完成（NoC，testbench 全 PASS）：三種 mesh router（`noc_mesh_iact` / `weight` / `psum`，§III-C、Table II），單顆 router，還沒接成 mesh
 - 已完成（GLB，testbench 全 PASS）：`glb_cluster`（Table II，一個 cluster 合成過）
 - 已完成（cluster，testbench 全 PASS）：`noc_local`、`cluster_top`，單一 cluster 由 TB 當 controller 跑整層 CONV
-- 進行中（Step 5）：2×1 垂直 mesh 完成（`mesh_top`、`mesh_conv_tb` PASS）。下一步 1×2 水平，再 8×2（只做模擬）；controller / command 在 Step 6。
+- 進行中（Step 5）：2×1 垂直、1×2 水平 mesh 完成（`mesh_top`、`mesh_conv_tb` PASS）。下一步 8×2（只做模擬）；controller / command 在 Step 6。
 - 未驗證：U7/U10 的 SPad 上限 assertion 包在 `ifndef SYNTHESIS` 裡，還沒用合成確認硬體不受影響。
   下次合成 `pe_top` 時，確認 LUT 和 FF 仍是 2,237 和 1,169（`syn/reports/pe_top_xc7z020clg400-1/util.rpt`，加 assertion 之前）。
 - 暫停（baseline 完成後才做）：多精度 MAC。`mult_2x2.v`（已完成）、`mult_16x16_dnc.v`（只有骨架）、
@@ -193,8 +193,9 @@ tb/
                             +vec= 換測資：build/cluster_conv_*_vectors.hex（bad_mask / bad_count / r2_bad_chain / deadlock 要 FAIL）；
                             +in_pct / +out_pct 控制 off-chip 速度；每層印 STATS（PE 的計算 / 輸出 / 等 iact 拍數）
   top/                      系統級：完整 CONV layer + NoC 4 modes 驗證
-  mesh/                     mesh_conv_tb.v：mesh_top（預設 2×1），Fig. 8 四種模式 + 跨 cluster psum 鏈；
-                            build/mesh_2x1_bad_{mode,mask}_vectors.hex 要 FAIL
+  mesh/                     mesh_conv_tb.v：mesh_top（預設 2×1，-DROWS=1 -DCOLS=2 為 1×2）；
+                            2×1：Fig. 8 四種模式 + 跨 cluster psum 鏈；1×2：8c / 8e 走 H、DW（weight H）、FC（weight unicast）；
+                            build/mesh_2x1_bad_{mode,mask}、mesh_1x2_bad_wmode 要 FAIL
 
 golden/                     Python reference models，跟 rtl 的 module 一一對應
   mult_2x2.py               2×2 + INT8 分解參考
@@ -212,7 +213,8 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   glb.py                    GLB：address generator、bank 模型、config 範圍檢查
   noc_local.py              routing beat、local NoC 遞送模型、規則 (a)(b) 檢查
   cluster.py                一個 cluster 跑一層 CONV：RS mapping、iact / weight / bias 資料流、期望輸出
-  mesh.py                   Fig. 8 對應表（B34）在 2×1 / 8×2 的 router 檢查；2×1 的 8b/8c/8d/8e + 跨 cluster psum 鏈
+  mesh.py                   Fig. 8 對應表（B34）在 2×1 / 8×2 的 router 檢查；psum 不走水平（B38）；
+                            2×1 的 8b/8c/8d/8e + 跨 cluster psum 鏈；1×2 的 8c/8e（H）、DW、FC
   noc_router.py             router 逐拍模型 + route table；檢查 8×2 mesh 上每顆 PE 剛好收到一次
   pe_mapping.py             PE 級 mapping：給定 M0/C0/S/U 產生 SPad 內容 + 期望 psum，檢查上限
                             （M0≤32、C0·S≤16、壓縮後 weight≤192 pair），寫 pe_conv1d / pe_top TB 格式

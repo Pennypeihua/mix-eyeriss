@@ -18,6 +18,9 @@
 | 4 | bias（golden）| 完成 | `28b156b` |
 | 4 | psum bank 的 bias 寫入路徑和趟數計數器 | 完成 | `42633c2` |
 | 4 | cluster 整合：`noc_local`、`cluster_top`、整層 CONV | 完成 | `a55b7ae` |
+| — | Step 4 審查：deadlock 檢查、mutation 測資、PE 拍數 | 完成 | `c3df7bc` |
+| 5 | 2×1 垂直 mesh | 完成 | `8c34d03` |
+| 5 | 1×2 水平 mesh | 完成 | 未 commit |
 | — | `noc_router` 的改名（使用者修改）和 TB 跟著改 | 完成 | `40f186b` |
 
 更早（這個 session 之前）：單顆 PE 板上驗證，見最後一節。
@@ -167,6 +170,51 @@ RTL mutation（改壞 RTL，跑原本的測資）：
 **效能量測（U16）：** iact NoC 不是瓶頸。每顆 PE 平均等 iact 約 14–18%，大部分是每趟開始的延遲；輸出階段約 21–32%。數字見 `baseline-deviations.md` U16。
 
 **deadlock 檢查（U17）：** `golden/cluster.py` 的 `check_deadlock()`。它和 RTL 對 12 種送資料順序的判斷全部一致。過程中發現 B33 原本的說法（整列送會卡）是錯的，已更正。
+
+## Step 5：mesh（進行中）
+
+做到 1×2 水平為止；8×2 還沒開始（只做模擬），controller 和 command 格式在 Step 6。
+
+**決定：** Fig. 8 的對應表（B34）、邊界 ready 接 1 和 dead end 檢查（B35）、跨 cluster 的 psum 鏈只允許 P = 1（B36）、送資料固定依 window 交錯（B37）、psum 不走水平（B38）、Fig. 9 的 weight 傳法（B39）、router 之間先不加 pipeline（U6）。
+
+**golden 的 router 檢查（`golden/mesh.py`）：** Fig. 8 四種模式加上 psum 鏈，在 2×1 和 8×2 上都通過 B11 (a)、dead end 和組合迴圈檢查（10/10）；6 個錯誤設定都被擋下；psum 鏈的水平、斜向、往上 3 種都被擋下。
+
+**2×1 垂直（`8c34d03`）：** `mesh_conv_tb`
+
+| 情況 | 結果 |
+|---|---|
+| 8b：unicast、一個封包一顆 PE，兩個 cluster 各跑自己的 layer，P = 2，沒有 bias | PASS (668/668)，128 個輸出 word |
+| 8d + 跨 cluster psum 鏈（P = 1）：R = 6 跨兩個 cluster | PASS (259/259)，64 |
+| 8c：cluster 0 的一個 bank broadcast 給 24 顆 PE | PASS (345/345)，128 |
+| 8e：cluster 0 的兩個 bank 各送給兩個 cluster 的一列 PE | PASS (322/322)，128 |
+| 四個連著跑 | PASS (1569/1569)，448 |
+
+| Mutation | 結果 |
+|---|---|
+| router mode 設錯（測資：8c 時 cluster 1 的 router 留在 unicast） | FAIL：逾時 |
+| mask 設錯（測資：8e 第 0 列送給第 2 列的 PE） | FAIL：逾時 |
+| 邊界 ready 接 0（RTL） | FAIL：逾時 |
+| psum 連線切斷（RTL） | FAIL：逾時 |
+| iact N / S 接反（RTL） | FAIL：`sim_error` |
+
+**1×2 水平：** `mesh_conv_tb -DROWS=1 -DCOLS=2`，同一份 `mesh_top`
+
+| 情況 | 結果 |
+|---|---|
+| 8c（H）：iact H multicast，cluster 0 一個 bank 送給 24 顆 PE | PASS (328/328)，128 |
+| 8e（H）：cluster 0 兩個 bank 經 H 各送給兩個 cluster 的一列 PE | PASS (325/325)，128 |
+| DW（Fig. 9b）：weight H multicast，iact 各自 unicast | PASS (149/149)，32 |
+| FC（Fig. 9c）：weight unicast（一個封包一顆 PE），iact H multicast（3 個 plane） | PASS (341/341)，32 |
+| 四個連著跑 | PASS (1124/1124)，320 |
+
+| Mutation | 8c (H) | 8e (H) | DW | FC |
+|---|---|---|---|---|
+| weight mode 設錯（測資：DW 時 cluster 1 的 weight router 留在 unicast） | — | — | FAIL：逾時（等 weight） | — |
+| iact H 接到別的 plane（RTL） | FAIL：逾時 | FAIL：`sim_error` | PASS（DW 的 iact 不走 H） | FAIL：`sim_error` |
+| weight H 接到別的 plane（RTL） | PASS（不走 weight H） | PASS | FAIL：輸出錯 | PASS（weight 是 unicast） |
+| iact H 的 ready 不看鄰居、接 1（RTL） | PASS | FAIL：`sim_error` | PASS | PASS |
+
+最後一列只有 8e 抓到。資料能被吃掉的前提是「鄰居沒 ready、自己這邊有 ready」，8c 的兩個 cluster 收資料的節奏一樣，所以碰不到這種情況。
 
 ---
 
