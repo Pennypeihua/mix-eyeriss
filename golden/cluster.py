@@ -24,7 +24,20 @@
 # Expected output = conv.conv2d(x, W, 1, bias): column j sends output row j,
 # per position e ceil(M/2) words {out[2k+1], out[2k]}.
 #
-# write_vectors(): tb/cluster/cluster_conv_tb.v (format below)
+# Deadlock check (U17): check_deadlock() plays a send order beat by beat with
+# the rules of noc_local / pe_load / pe_top / the column chain:
+#   a router offers the next beat of its head packet; it leaves when every PE
+#     of the mask has a free input slot (noc_local, all at once);
+#   a PE buffers up to PE_BUF beats it cannot write yet: the 2-entry input FIFO
+#     plus the beat register of pe_load (the header waits there for room);
+#   a PE writes the packet of window e once it has computed window e-1 (the
+#     ring holds one window; the oldest segment is dropped when the
+#     computation ends); window 0 is the reset packet, always written;
+#   a PE computes window e once it has written that packet and its column has
+#     sent window e-1 out;
+#   a column sends window e out once all its PEs have computed it.
+# GLB, weights and the off-chip side are assumed never to block. The order
+# build() uses must pass; an order flagged here must also hang in the RTL.
 
 import math
 import random
@@ -38,11 +51,77 @@ from pe_load import encode_packet, iact_row_packets
 from pe_mapping import map_pe
 
 ROWS, COLS, N_IACT_ROUTERS = 3, 4, 3
+# a send order that blocks (R = 3, E = 4), found by a random search: router 1
+# sends all of row 4 before row 1 (each router still sends whole rows)
+DEADLOCK_ORDER = {
+    0: [(0, 0), (0, 1), (0, 2), (0, 3), (3, 0), (3, 1), (3, 2), (3, 3)],
+    1: [(4, 0), (4, 1), (4, 2), (4, 3), (1, 0), (1, 1), (1, 2), (1, 3)],
+    2: [(2, 0), (5, 0), (2, 1), (2, 2), (2, 3), (5, 1), (5, 2), (5, 3)],
+}
 PSUM_LANE = (1 << 20) - 1
 
 
 def pe_index(i, j):
     return i * COLS + j
+
+
+class DeadlockError(AssertionError):
+    """The send order can block for ever."""
+
+
+PE_BUF = 3                                # pe_load: 2-entry FIFO + beat register
+
+
+def check_deadlock(order, R, E, buf=PE_BUF):
+    """order[r]: list of (PE indices, window e, packet beats) router r sends."""
+    used = [pe_index(i, j) for i in range(R) for j in range(COLS)]
+    occ = {p: 0 for p in used}            # beats buffered, not yet written
+    pend = {p: [] for p in used}          # [window, beats received, beats total]
+    got = {p: -1 for p in used}           # last window packet written
+    ran = {p: -1 for p in used}           # last window computed
+    out = [-1] * COLS                     # last window the column sent out
+    pos = [[0, 0] for _ in order]         # (packet, beat) per router
+    while True:
+        moved = False
+        for r, seq in enumerate(order):
+            k, beat = pos[r]
+            if k < len(seq):
+                pes, e, n = seq[k]
+                if all(occ[p] < buf for p in pes):
+                    for p in pes:
+                        if beat == 0:
+                            pend[p].append([e, 0, n])
+                        pend[p][-1][1] += 1
+                        occ[p] += 1
+                    pos[r] = [k + 1, 0] if beat + 1 == n else [k, beat + 1]
+                    moved = True
+        for p in used:
+            # write buffered beats of the oldest pending packet once there is room
+            if pend[p]:
+                e, have, n = pend[p][0]
+                assert e == got[p] + 1, f"PE {p} gets window {e} after {got[p]}"
+                if (e == 0 or ran[p] >= e - 1) and occ[p] > 0:
+                    occ[p] -= have
+                    if have == n:
+                        got[p] = e
+                        pend[p].pop(0)
+                    else:
+                        pend[p][0] = [e, 0, n - have]
+                    moved = True
+            e = ran[p] + 1
+            if e < E and got[p] >= e and out[p % COLS] >= e - 1:
+                ran[p] = e
+                moved = True
+        for j in range(COLS):
+            e = out[j] + 1
+            if e < E and all(ran[pe_index(i, j)] >= e for i in range(R)):
+                out[j] = e
+                moved = True
+        if all(o == E - 1 for o in out) and all(pp[0] == len(s) for pp, s in zip(pos, order)):
+            return
+        if not moved:
+            heads = {r: seq[pp[0]][:2] for r, (seq, pp) in enumerate(zip(order, pos)) if pp[0] < len(seq)}
+            raise DeadlockError(f"blocked: router heads {heads}, computed {ran}, out {out}")
 
 
 def layer(rng, C, M, H, Wd, R, S, C0, iact_dense, wght_dense, iact_signed, sparsity, bias=True):
@@ -55,8 +134,11 @@ def layer(rng, C, M, H, Wd, R, S, C0, iact_dense, wght_dense, iact_signed, spars
                 iact_dense=iact_dense, wght_dense=wght_dense, iact_signed=iact_signed)
 
 
-def build(L):
-    """Everything the TB needs for one layer; checks the mapping on the way."""
+def build(L, order="window", expect_deadlock=False):
+    """Everything the TB needs for one layer; checks the mapping on the way.
+    order: "window" (window by window, the default), "row" (a whole ifmap row
+    before the next one), or {router: [(row h, window e), ...]} for every pass.
+    The order must pass check_deadlock unless expect_deadlock (then it must fail)."""
     C, M, R, S, C0, P = L["C"], L["M"], L["R"], L["S"], L["C0"], L["P"]
     x, W = L["x"], L["W"]
     E = L["Wd"] - S + 1
@@ -90,10 +172,23 @@ def build(L):
                                                img0["w_data"], img0["w_fill"], L["wght_dense"])
         # iact streams: window by window, rows of a router ascending
         i_streams = [[] for _ in range(N_IACT_ROUTERS)]
-        for e in range(E):
-            for h in sorted(rows_pkts):
-                mask = sum(1 << pe_index(i, h - i) for i in range(R) if 0 <= h - i < COLS)
-                i_streams[h % N_IACT_ROUTERS] += frame(mask, rows_pkts[h][e])
+        i_order = [[] for _ in range(N_IACT_ROUTERS)]
+        if isinstance(order, dict):
+            sends = [(e, h) for r in sorted(order) for h, e in order[r]]
+        elif order == "row":
+            sends = [(e, h) for h in sorted(rows_pkts) for e in range(E)]
+        else:
+            sends = [(e, h) for e in range(E) for h in sorted(rows_pkts)]
+        for e, h in sends:
+            pes = [pe_index(i, h - i) for i in range(R) if 0 <= h - i < COLS]
+            i_streams[h % N_IACT_ROUTERS] += frame(sum(1 << p for p in pes), rows_pkts[h][e])
+            i_order[h % N_IACT_ROUTERS].append((pes, e, len(rows_pkts[h][e])))
+        try:
+            check_deadlock(i_order, R, E)
+            assert not expect_deadlock, "expected a deadlock"
+        except DeadlockError:
+            if not expect_deadlock:
+                raise
         w_streams = [frame(0b1111, w_beats[i]) if i < R else [] for i in range(ROWS)]
         # rule (a) / (b): every PE gets exactly its row's packets, from its router
         got = deliver(i_streams, listen, ROWS * COLS)
@@ -105,7 +200,7 @@ def build(L):
             assert deliver([w_streams[i]], [0] * COLS, COLS) == [w_beats.get(i, [])] * COLS
         for s in i_streams:
             check_agen(IACT["depth"], 0, len(s), 0, 1)
-        passes.append(dict(i_streams=i_streams, w_streams=w_streams))
+        passes.append(dict(i_streams=i_streams, w_streams=w_streams, i_order=i_order))
 
     ref = conv2d(x, W, 1, bias=L["bias"], layer="cluster")
     for j in range(COLS):                                           # chain == conv2d
@@ -138,10 +233,25 @@ def build(L):
 #   4 lines   expected off-chip output per psum bank: <n> <words>
 #   E
 # -----------------------------------------------------------------------------
-def write_vectors(layers, path, chain_override=None):
+def _mutate(v, kind):
+    """Stimulus mutations; cluster_conv_tb must FAIL on each.
+    mask : the first packet of iact router 0 goes to another PE listening to
+           router 0 (PE(0,3) instead of PE(0,0)), so no simulation check sees it
+    count: the first routing beat of iact router 0 says one beat too many"""
+    s = v["passes"][0]["i_streams"][0]
+    if kind == "mask":
+        assert s[0] & 0xFFF == 1 << pe_index(0, 0)
+        s[0] = (s[0] & ~0xFFF) | 1 << pe_index(0, 3)
+    elif kind == "count":
+        s[0] += 1 << 12
+
+
+def write_vectors(layers, path, chain_override=None, mutate=None, order="window", expect_deadlock=False):
     with Path(path).open("w") as f:
         for L in layers:
-            v = build(L)
+            v = build(L, order, expect_deadlock)
+            if mutate:
+                _mutate(v, mutate)
             c = v["cfg"]
             chain = chain_override or c["chain"]
             f.write("L " + " ".join(f"{c[k]:x}" for k in (
@@ -181,5 +291,22 @@ if __name__ == "__main__":
     out.mkdir(exist_ok=True)
     print("wrote", write_vectors([dense, sparse], out / "cluster_conv_vectors.hex"))
     print("wrote", write_vectors([r2], out / "cluster_conv_r2_vectors.hex"))
-    # mutation stimulus: R = 2 layer run with chain length 3 must fail in the TB
+    # deadlock check. Whole rows in ascending order do not block with this
+    # mapping (every column's 3 rows sit on 3 different routers, and a PE can
+    # buffer a small packet); whole rows with row 4 before row 1 on router 1 do.
+    for L in (dense, sparse, r2):
+        build(L, order="row")                                   # passes the check
+    n = 0
+    for L in (dense, sparse):
+        build(L, order=DEADLOCK_ORDER, expect_deadlock=True)
+        n += 1
+    print(f"deadlock check: window and row order pass, a blocking order is flagged: PASS ({n}/{n})")
+
+    # mutation stimulus: cluster_conv_tb must FAIL on each of these
     print("wrote", write_vectors([r2], out / "cluster_conv_r2_bad_chain_vectors.hex", chain_override=[3] * 4))
+    print("wrote", write_vectors([dense], out / "cluster_conv_bad_mask_vectors.hex", mutate="mask"))
+    print("wrote", write_vectors([dense], out / "cluster_conv_bad_count_vectors.hex", mutate="count"))
+    # the RTL must agree with the check: row order runs, the blocking order hangs
+    print("wrote", write_vectors([dense], out / "cluster_conv_row_order_vectors.hex", order="row"))
+    print("wrote", write_vectors([dense], out / "cluster_conv_deadlock_vectors.hex", order=DEADLOCK_ORDER,
+                                 expect_deadlock=True))

@@ -189,6 +189,8 @@ tb/
                             pe_top_simd_pad_tb.v：每個 weight column 非零數為奇數（§IV-B 補零），監看 pad lane 不讀寫 psum port 1
   cluster/                  cluster 級：一層 CONV
                             cluster_conv_tb.v：TB 當 controller 跑整層 CONV（dense / sparse、P=2、bias、R=2），對 conv2d + bias
+                            +vec= 換測資：build/cluster_conv_*_vectors.hex（bad_mask / bad_count / r2_bad_chain / deadlock 要 FAIL）；
+                            +in_pct / +out_pct 控制 off-chip 速度；每層印 STATS（PE 的計算 / 輸出 / 等 iact 拍數）
   top/                      系統級：完整 CONV layer + NoC 4 modes 驗證
 
 golden/                     Python reference models，跟 rtl 的 module 一一對應

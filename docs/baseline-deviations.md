@@ -48,7 +48,7 @@ D1 的影響只在功耗，不影響結果：被 gate 的 lane 不讀也不寫 p
 | B30 | psum column 的鏈長 | 每個 column 一個靜態鏈長 L ∈ {1, 2, 3}（`cfg_chain_len`）：psum router 的 src 接第 L−1 列 PE 的輸出，上面的 PE 不接 psum。這是 v1 §V-B 每顆 PE 靜態選 psum 來源（GIN 或 LN）的簡化，v2 論文沒寫 | v1 JSSC 2017 §V-B；每個 column 只有 1 個 psum router（§III-C-3），一條鏈就夠 | 2026-11-14 | `cluster_top.v`、`cluster_conv_tb`（R = 2 用 L = 2） |
 | B31 | PE config | 每顆 PE 一組靜態 cfg | §II：每層的 command 含每顆 PE 的 workload distribution | 2026-11-14 | `cluster_top.v` |
 | B32 | Step 4 的 controller | TB 當 controller：靜態 config、GLB start pulse、off-chip 資料流。真正的 controller 和 command 格式留到 Step 5 / 6 | §II 的 2134-bit command 沒公開 | 2026-11-14 | `cluster_conv_tb` |
-| B33 | cluster TB 的 mapping 和 iact 順序 | v1 的 RS mapping：PE(i, j) 拿 filter 第 i 列、ifmap 第 i+j 列，第 j 個 column 輸出第 j 列；ifmap 第 h 列放在 iact bank / router h mod 3。每個 router 依 window 交錯送：每個 window e，依序送它負責的每一列的第 e 個封包。整列送完才換下一列會 deadlock，因為不同列的 PE 共用同一個 psum column | Step 4 決定 7；mapping 不做搜尋 | 2026-11-14 | `golden/cluster.py` |
+| B33 | cluster TB 的 mapping 和 iact 順序 | v1 的 RS mapping：PE(i, j) 拿 filter 第 i 列、ifmap 第 i+j 列，第 j 個 column 輸出第 j 列；ifmap 第 h 列放在 iact bank / router h mod 3。每個 router 依 window 交錯送：每個 window e，依序送它負責的每一列的第 e 個封包。**2026-11-14 更正**：之前寫「整列送完才換下一列會 deadlock」是推論，沒有驗證過，而且不對。照列號由小到大整列送，這個 mapping 不會卡住，因為每個 column 的 3 列分屬 3 個不同的 router，PE 也能先緩衝一個小封包。router 1 先送完第 4 列才送第 1 列，就會卡住。這兩個結果 golden（U17 的檢查）和 RTL 一致 | Step 4 決定 7；mapping 不做搜尋 | 2026-11-14 | `golden/cluster.py`、`cluster_conv_tb` |
 | B12 | iact 實際要存的 word 超過 16 | 報錯，不自動截斷。C0·S ≤ 16 是 window 大小（§IV-A），另外實際存的 word 也要 ≤ 16（SPad 16×12b，Fig. 17）。因為整段存（下面的算式），實際存的可能比 C0·S 多 | SPad 只有 16 格 | 2026-11-07 | `golden/pe_mapping.py`、`test_golden.py` `test_iact_window_stored_words` |
 | B13 | 20b 累加溢位 | RTL wrap（二補數）。golden 的 conv 參考遇到溢位印 warning，並在 `OVERFLOW_LOG` 記下 layer 和位置（m、f、e、c、r、s） | §II 只說 20b 累加，沒寫溢位 | 2026-11-07 | `golden/conv.py`、`test_golden.py` |
 | B14 | depth-wise 的 channel multiplier | 假設為 1（每個 channel 一個 filter） | §III 只說 DW 層沒有 input / output channel 可以 tiling，沒寫更一般的情況 | 2026-11-07 | `golden/conv.py` `conv2d_dw` |
@@ -71,8 +71,8 @@ B18 的合成結果（`xc7z020clg400-1`，一個 `glb_cluster`，OOC，只到 sy
 | U6 | router 之間要不要加 pipeline 暫存器。論文只說 router 主要是 mux（§III-C），目前純組合（B9） | Step 5 合成看 timing 後 |
 | U12 | bias 的位寬和格式（論文沒寫）。golden 目前接受任何整數，超出 20b 就 warning | 等 workload 決定 |
 | U15 | psum 鏈跨多個 cluster 時：bias 寫在鏈起點 cluster 的 GLB（B25），但每趟的 psum 從鏈終點 cluster 的最上面那顆 PE 寫回它自己的 GLB，下一趟又要從起點讀。兩邊對不上，要在 mapping / config 時決定。Step 4 只有單一 cluster，沒有這個問題 | Step 5 |
-| U16 | routing beat 的額外 beat：每個封包多一拍。Step 4 的 dense layer 每趟 iact 78 拍裡有 24 拍是 routing beat（31%），sparse 約 26%。封包小（一個 window 只換一段）所以比例高 | Step 5 評估效能時 |
-| U17 | 送資料的順序要避免 deadlock（B33）。PE 的 iact ring 只裝得下一個 window，所以同一個 router 服務的各列要依 window 交錯送；Step 5 的 controller / mapping 要保證這點，目前只有 golden 照這個順序排 | Step 5 |
+| U16 | routing beat 的額外 beat 和 iact NoC 是不是瓶頸。每個封包多一拍：dense layer 每趟 78 拍 iact 裡有 24 拍是 routing beat（31%），sparse 約 26%。在 `cluster_conv_tb` 量每顆 PE 的拍數（量的範圍是每一趟讀 iact 到算完；off-chip 全速，`+in_pct=100 +out_pct=100`；12 顆 PE 平均，兩趟加總）：dense 324 拍裡計算（RUN + DRAIN）200、輸出（OUT）69、等 iact 46、其他 8；sparse 245 拍裡計算 114、輸出 79、等 iact 43、其他 8。等 iact 的拍數中，dense 28、sparse 27 拍發生在每趟第一個 window 之前（啟動延遲），之後平均每個 window 約 3 拍。每個 router 每趟只送約 26 拍，約佔一趟的 16%。**判斷：iact NoC 不是瓶頸**，比較大的額外成本是輸出（column 一起往上送）。設計不改 | Step 5 評估效能時再看 |
+| U17 | 送資料的順序要避免 deadlock。`golden/cluster.py` 的 `check_deadlock()` 以 beat 為單位模擬送資料順序，規則跟 `noc_local` / `pe_load`（每顆 PE 可緩衝 3 個 beat：FIFO 2 格加 header 暫存）/ `pe_top` / column 鏈相同，卡住就報錯。驗證：window 交錯、整列由小到大兩種順序會過，router 1 先送第 4 列會報錯；另外 10 個隨機順序（5 個判定會卡、5 個判定不會卡）跟 RTL 的結果全部一致。Step 5 的 controller 產生的順序都要過這個檢查 | Step 5 |
 
 ## 附註
 

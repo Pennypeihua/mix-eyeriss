@@ -15,9 +15,14 @@
 | 2 | 三種 mesh router（iact / weight / psum） | 完成 | `1709486` |
 | 3 | GLB cluster（`rtl/glb/`），合成一個 cluster | 完成 | `02f327d` |
 | — | Step 3 審查：五個 SPad 上限檢查、psum tile 檢查、收進合成腳本和設計文件 | 完成 | `3676a7e` |
-| 4 | U4（psum 鏈起點的初始值）、U11（bias） | **進行中**：golden 加了 bias，還沒寫 RTL | 未 commit |
+| 4 | bias（golden）| 完成 | `28b156b` |
+| 4 | psum bank 的 bias 寫入路徑和趟數計數器 | 完成 | `42633c2` |
+| 4 | cluster 整合：`noc_local`、`cluster_top`、整層 CONV | 完成 | `a55b7ae` |
+| — | `noc_router` 的改名（使用者修改）和 TB 跟著改 | 完成 | `40f186b` |
 
-最後一次全部回歸：33 次 TB 執行全部 PASS，`test_golden` 21/21 OK。
+更早（這個 session 之前）：單顆 PE 板上驗證，見最後一節。
+
+最後一次全部回歸：36 次 TB 執行全部 PASS，`test_golden` 21/21 OK。
 
 ---
 
@@ -117,15 +122,51 @@
 
 **Vivado：** 要從 PowerShell 或 cmd 跑；從 Git Bash 跑 `synth_design` 會失敗。
 
-## Step 4（進行中）
+## Step 4：bias 和 cluster 整合
 
-- **U4：** column 最下面那顆 PE 第一趟的 psum 初始值。提了三個選項：A GLB 先清 0、B 讀取時注入 0、C PE 加 flag。
-- **B25（原 U11）：** bias 當作 psum 初始值，只在 psum 鏈起點的 cluster、每個 output tile 的第一趟送入；沒有 bias 的層送 0。
-- **golden：** `conv.py` 加了 `bias=`。bias 本身或 bias 加累加超出 20b 時印 warning，並記下 layer 和位置。
-- **bias 從哪裡來：** 比較了 A（off-chip 寫進 psum bank）、B1（第一趟改讀 off-chip）、B2（chip 上放 bias buffer）。**使用者選 A**（2026-11-14），B19 跟著修改：psum bank 新增 off-chip → bank 的寫入路徑，只用來寫 bias。
-- **U13 → B27：** 趟數計數器，跟 B22 共用。每個 tile P 個寫入 run：bias（或 0）+ P−1 個 router 寫回。
-- **U14 → B25、U4 → B26：** 沒有 bias 的層由 bank 自己寫 0，第一趟初始值 = GLB 先寫 0。
-- **已實作並測試：** `glb_bank` / `glb_cluster` 的 bias 寫入路徑和計數器，`glb_tb` 測 P = 1–5、多個 tile。
+**bias（B25–B27，`28b156b`、`42633c2`）：**
+- bias 當作 psum 初始值，只在 psum 鏈起點的 cluster、每個 output tile 的第一趟送入。
+- 來源選 A：每個 tile 開始前，從 off-chip 寫進 psum bank（B19 跟著修改）。
+- 沒有 bias 的層由 bank 自己寫 0（U4 → B26：GLB 先寫 0）。
+- 寫入來源由趟數計數器切換，跟 B22 共用：每個 tile P 個寫入 run，第 0 個寫 bias，第 1..P−1 個寫 router 的 psum，之後送 off-chip。
+- golden 的 `conv.py` 加了 `bias=`，bias 加累加超出 20b 時印 warning、記下位置。
+
+**cluster 整合（B28–B33，`a55b7ae`）：**
+- `noc_local`：每顆 PE 靜態聽一個 router，封包前加一個 routing beat `{beat 數, mask}`，所有目標 PE 都 ready 才送。
+- `cluster_top`：GLB + 3/3/4 個 router + local NoC + 12 顆 PE；psum column 的鏈長 L、每顆 PE 一組 cfg、mesh port 拉出來。
+- `cluster_conv_tb`：TB 當 controller，用 v1 的 RS mapping 跑整層 CONV，結果跟 `conv2d + bias` 逐字相同。
+
+| TB | 結果 |
+|---|---|
+| `noc_local_tb -DIACT`（3→12，隨機 listen / mask） | PASS (36355/36355) |
+| `noc_local_tb -DWEIGHT`（1→4） | PASS (28735/28735) |
+| `cluster_conv_tb`，7B：dense + sparse 兩層（C=4、C0=2、P=2、bias） | PASS (950/950) |
+| `cluster_conv_tb`，R=2（L=2） | PASS (455/455) |
+
+**Mutation test：**
+
+RTL mutation（改壞 RTL，跑原本的測資）：
+
+| 改壞的地方 | `noc_local_tb -DIACT` | `cluster_conv_tb` 7B | `cluster_conv_tb` R=2 |
+|---|---|---|---|
+| mask 指錯 PE（`dst_enable` 用鄰居 PE 的 mask bit） | FAIL：PE 11 多收到資料 | FAIL：逾時 | FAIL：逾時 |
+| beat 數多 1 | FAIL：資料錯誤 | FAIL：`sim_error` | FAIL：`sim_error` |
+| beat 數少 1 | FAIL：`sim_error` | FAIL：`sim_error` | FAIL：逾時 |
+| 鏈長 mux 選錯（L=2 接到第 3 列） | — | PASS（預期，7B 的 L=3 不走這條路） | FAIL：逾時 |
+
+測資 mutation（RTL 不變，測資故意做錯；由 `golden/cluster.py` 產生，放在 `build/`）：
+
+| 測資 | 內容 | 結果 |
+|---|---|---|
+| `cluster_conv_bad_mask_vectors.hex` | iact router 0 第一個封包的 mask 改成另一顆也聽 router 0 的 PE（PE(0,3)），模擬檢查看不到 | FAIL：逾時 |
+| `cluster_conv_bad_count_vectors.hex` | iact router 0 第一個 routing beat 的 beat 數多 1 | FAIL：`sim_error` |
+| `cluster_conv_r2_bad_chain_vectors.hex` | R=2 的 layer 設 L=3 | FAIL：逾時 |
+| `cluster_conv_deadlock_vectors.hex` | 會卡住的送資料順序（U17） | FAIL：逾時 |
+| `cluster_conv_row_order_vectors.hex` | 整列由小到大送（模型判定不會卡） | PASS (941/941) |
+
+**效能量測（U16）：** iact NoC 不是瓶頸。每顆 PE 平均等 iact 約 14–18%，大部分是每趟開始的延遲；輸出階段約 21–32%。數字見 `baseline-deviations.md` U16。
+
+**deadlock 檢查（U17）：** `golden/cluster.py` 的 `check_deadlock()`。它和 RTL 對 12 種送資料順序的判斷全部一致。過程中發現 B33 原本的說法（整列送會卡）是錯的，已更正。
 
 ---
 
@@ -134,6 +175,8 @@
 | # | 問題 | 何時決定 |
 |---|---|---|
 | U15 | psum 鏈跨多個 cluster 時，bias 寫入端和每趟寫回端在不同 cluster | Step 5 |
+| U16 | routing beat 的成本：已量，iact NoC 不是瓶頸，設計不改 | Step 5 評估效能時 |
+| U17 | 送資料順序的 deadlock：已有檢查，Step 5 的 controller 要用 | Step 5 |
 | U5 | mesh 邊界 router 沒接東西的 dst 怎麼處理：ready 接 1，或 route table 不開 | mesh 整合時 |
 | U6 | router 之間要不要加 pipeline 暫存器 | Step 5 合成看 timing |
 | U12 | bias 的位寬和格式 | 等 workload |
@@ -141,9 +184,13 @@
 ## 還沒驗證的項目
 
 - **SPad 上限檢查不影響硬體：** 這些檢查包在 `ifndef SYNTHESIS` 裡，還沒用合成確認。下次合成 `pe_top` 時，確認 LUT 和 FF 仍是 2,237 和 1,169。
-- **router 還沒接成 mesh，GLB 還沒接 router。** 目前只有單顆模組的測試。
+- **router 還沒接成 mesh。** 單一 cluster 已經整合並跑過整層 CONV，但 8×2 mesh 和跨 cluster 的資料流都還沒做。
+- **cluster 還沒合成。** 加了 bias 路徑、計數器、`noc_local` 之後都沒有重新合成。
 - **全規模的 BRAM 用量（88/140）是推估，** 不是實際合成結果。
 
-## 還沒 commit 的修改
+## 單顆 PE 板上驗證（這個 session 之前）
 
-`golden/conv.py`（bias）、`golden/test_golden.py`、`docs/baseline-deviations.md`（B25、U12）。
+| Commit | 內容 |
+|---|---|
+| `d1db0e8` | PYNQ-Z2 上的單顆 PE 自我測試：把 `pe_top_conv1d` 的測資放進 ROM，在晶片上重跑並比對每個 `psum_out`。模擬 3619/3619；板上 50 MHz，有沒有加 gap 都 PASS，故意注入錯誤會 FAIL。WNS +8.430 ns、WHS +0.079 ns |
+| `3a492d4` | 加 ILA。板上 50 MHz：不加 gap 25033 拍、加 gap 29307 拍、3619 個檢查，都跟模擬相同。加 ILA 後 WNS +7.309 ns、WHS +0.022 ns |

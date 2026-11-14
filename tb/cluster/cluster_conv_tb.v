@@ -112,6 +112,54 @@ module cluster_conv_tb;
                               dut.u_glb.g_iact[g].u_bank.u_mem.raddr == dut.u_glb.g_iact[g].u_bank.u_mem.waddr;
         end
     endgenerate
+    // ------------------------------------------------- U16: where PE cycles go
+    // counted while the iacts of a pass are being read and computed (the run
+    // step after the iact banks are written), per used PE:
+    //   compute = RUN + DRAIN, output = OUT (psums leave with the column),
+    //   iact wait = IDLE with weights loaded but the window's iacts missing,
+    //   other = remaining IDLE (iacts there, waiting for the column)
+    logic measure = 1'b0;
+    integer st_compute [0:11], st_out [0:11], st_iwait [0:11], st_other [0:11], st_cycles = 0;
+    integer st_iwait0 [0:11];             // iact wait before the PE's first window of the pass
+    logic [11:0] st_started = '0;
+    generate
+        for (g = 0; g < 12; g = g + 1) begin : g_st
+            always @(posedge clk) if (measure) begin
+                case (dut.g_row[g/4].g_col[g%4].u_pe.state)
+                    2'd1, 2'd2: begin st_compute[g] = st_compute[g] + 1; st_started[g] = 1'b1; end
+                    2'd3:       st_out[g] = st_out[g] + 1;
+                    default:
+                        if (!(dut.g_row[g/4].g_col[g%4].u_pe.i_fresh &&
+                              dut.g_row[g/4].g_col[g%4].u_pe.i_live >= dut.g_row[g/4].g_col[g%4].u_pe.cfg_n_seg))
+                        begin
+                            st_iwait[g] = st_iwait[g] + 1;
+                            if (!st_started[g]) st_iwait0[g] = st_iwait0[g] + 1;
+                        end else
+                            st_other[g] = st_other[g] + 1;
+                endcase
+            end
+        end
+    endgenerate
+    always @(posedge clk) if (measure) st_cycles = st_cycles + 1;
+
+    task automatic stats_clear();
+        for (int p = 0; p < 12; p = p + 1) begin st_compute[p] = 0; st_out[p] = 0; st_iwait[p] = 0; st_other[p] = 0; st_iwait0[p] = 0; end
+        st_cycles = 0;
+    endtask
+
+    task automatic stats_print(input integer isp);
+        integer p, c = 0, o = 0, w = 0, x = 0, n = 0, w0 = 0;
+        $display("STATS layer %0d (%s): %0d measured cycles, per PE compute / output / iact wait / other:",
+                 n_layers, isp ? "sparse" : "dense", st_cycles);
+        for (p = 0; p < 4 * used_rows; p = p + 1) begin
+            $display("STATS   PE(%0d,%0d): %4d %4d %4d %4d", p / 4, p % 4, st_compute[p], st_out[p], st_iwait[p], st_other[p]);
+            c = c + st_compute[p];  o = o + st_out[p];  w = w + st_iwait[p];  x = x + st_other[p];  n = n + 1;
+            w0 = w0 + st_iwait0[p];
+        end
+        $display("STATS   mean: compute %0d, output %0d, iact wait %0d (%0d of it before the first window), other %0d (of %0d)",
+                 c / n, o / n, w / n, w0 / n, x / n, st_cycles);
+    endtask
+
     wire local_err = dut.u_local_iact.sim_error === 1'b1 || dut.g_local_wght[0].u_local.sim_error === 1'b1 ||
                      dut.g_local_wght[1].u_local.sim_error === 1'b1 || dut.g_local_wght[2].u_local.sim_error === 1'b1;
 
@@ -239,6 +287,7 @@ module cluster_conv_tb;
         rst_n = 1'b1;
         for (s = 0; s < NI; s = s + 1) begin i_n[s] = 0; i_ptr[s] = 0; end
         for (s = 0; s < 4; s = s + 1) o_ptr[s] = 0;
+        stats_clear();
 
         // bias run (write run 0 of the tile; zeros when bias_en = 0)
         for (s = 0; s < 4; s = s + 1) read_stream(6 + s);
@@ -268,8 +317,12 @@ module cluster_conv_tb;
             psum_rd_start = 4'hf;
             psum_wr_start = (q == P - 1) ? 4'h0 : 4'hf;
             iact_rd_start = 3'h7;
+            st_started = '0;
+            measure = 1'b1;
             run(10'h000, q == P - 1 ? 5 : 4);
+            measure = 1'b0;
         end
+        stats_print(isp);
         n_checked = n_checked + 1;
         for (s = 0; s < 4; s = s + 1)
             if (o_ptr[s] != o_n[s]) fail($sformatf("bank %0d: %0d outputs, expected %0d", s, o_ptr[s], o_n[s]));
@@ -279,6 +332,8 @@ module cluster_conv_tb;
     initial begin
         for (int s = 0; s < NI; s = s + 1) in_word[s] = '0;
         if (!$value$plusargs("vec=%s", vec_file)) vec_file = "build/cluster_conv_vectors.hex";
+        if ($value$plusargs("in_pct=%d", in_pct)) ;      // off-chip input enable %, default 75
+        if ($value$plusargs("out_pct=%d", out_pct)) ;    // off-chip output ready %, default 60
         fd = $fopen(vec_file, "r");
         if (fd == 0) fail("cannot open vectors");
         r = $fscanf(fd, " %c", tag);
