@@ -84,8 +84,9 @@ NCKU 電機系大學部專題（senior project）。目標：
   - `pe_psum`（stage 6–7 + psum in/out）、`mac_top`（介面已凍結，INT8 placeholder）
   - `pe_top`：整個 PE 只靠 port 跑 1D conv，window 滑動一次換一段（§IV-A），對 `golden/conv.py`
 - 已完成（NoC，testbench 全 PASS）：三種 mesh router（`noc_mesh_iact` / `weight` / `psum`，§III-C、Table II），單顆 router，還沒接成 mesh
-- 已完成（GLB，testbench 全 PASS）：`glb_cluster`（Table II，一個 cluster 合成過，還沒接 router）
-- 下一步：往 cluster 級整合（local NoC、`cluster_top`）。step 劃分與未定義項目要先跟使用者確認。
+- 已完成（GLB，testbench 全 PASS）：`glb_cluster`（Table II，一個 cluster 合成過）
+- 已完成（cluster，testbench 全 PASS）：`noc_local`、`cluster_top`，單一 cluster 由 TB 當 controller 跑整層 CONV
+- 下一步：Step 5（mesh、controller / command）。step 劃分與未定義項目要先跟使用者確認。
 - 未驗證：U7/U10 的 SPad 上限 assertion 包在 `ifndef SYNTHESIS` 裡，還沒用合成確認硬體不受影響。
   下次合成 `pe_top` 時，確認 LUT 和 FF 仍是 2,237 和 1,169（`syn/reports/pe_top_xc7z020clg400-1/util.rpt`，加 assertion 之前）。
 - 暫停（baseline 完成後才做）：多精度 MAC。`mult_2x2.v`（已完成）、`mult_16x16_dnc.v`（只有骨架）、
@@ -152,8 +153,10 @@ rtl/
                             window 啟動 = ring 有 n_seg 段 + 上次啟動後收過 iact 封包（fresh）+ weight 已載；
                             算完就 drop 最舊段，OUT 期間載入下一段
   cluster/
-    noc_local.v             router cluster ↔ PE cluster 之間的 all-to-all
-    cluster_top.v           整合 12 個 PE + GLB + local NoC
+    noc_local.v             router → PE 的 local NoC：每顆 PE 靜態聽一個 router，封包前的 routing beat
+                            {[23:12] beat 數, mask} 決定送到哪些 PE（B29），所有目標 PE ready 才送
+    cluster_top.v           一個 cluster：GLB cluster + 3/3/4 個 router + 2 種 local NoC + 3×4 PE；
+                            psum column 鏈長 L（B30）、每顆 PE 一組 cfg（B31）、mesh port 拉出來（B28）
   glb/
     glb_mem.v               一個 SRAM bank，1R1W、同步讀 1 拍，RAM_STYLE 參數選 block / distributed。
                             同一拍讀寫同一位址禁止，模擬時讀到 X
@@ -179,11 +182,13 @@ tb/
                             glb_tb.v：-DBANK_IACT / -DBANK_PSUM / -DCLUSTER，可加 -DRAM_LUT；遇到第一個錯誤就結束
                             spad_limit_tb.v：五個 SPad 上限的模擬 assertion，各測剛好等於和超過 1（要加 -DSPAD_LIMIT_TEST）
                             noc_router_tb.v：-DIACT / -DWEIGHT / -DPSUM，逐拍窮舉 + 資料流 scoreboard（back-pressure）
+                            noc_local_tb.v：-DIACT（3→12，隨機 listen / mask）/ -DWEIGHT（1→4）
   pe/                       PE 級：1D convolution（dense 版 + sparse 版）
                             pe_conv1d_tb.v：stage 1–5 + 行為 MAC，整列 conv1d 對 golden/conv.py（整批 image）
                             pe_top_conv1d_tb.v：整個 PE 只靠 port 餵資料（滑動 iact 封包、psum_in/out），對 conv1d + psum_in
                             pe_top_simd_pad_tb.v：每個 weight column 非零數為奇數（§IV-B 補零），監看 pad lane 不讀寫 psum port 1
   cluster/                  cluster 級：一層 CONV
+                            cluster_conv_tb.v：TB 當 controller 跑整層 CONV（dense / sparse、P=2、bias、R=2），對 conv2d + bias
   top/                      系統級：完整 CONV layer + NoC 4 modes 驗證
 
 golden/                     Python reference models，跟 rtl 的 module 一一對應
@@ -200,6 +205,8 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   pe_load.py                PE 輸入封包的編碼 / 解析
   conv.py                   conv layer 級參考：CONV / depth-wise / FC，iact signed 或 unsigned、weight signed、20b 累加
   glb.py                    GLB：address generator、bank 模型、config 範圍檢查
+  noc_local.py              routing beat、local NoC 遞送模型、規則 (a)(b) 檢查
+  cluster.py                一個 cluster 跑一層 CONV：RS mapping、iact / weight / bias 資料流、期望輸出
   noc_router.py             router 逐拍模型 + route table；檢查 8×2 mesh 上每顆 PE 剛好收到一次
   pe_mapping.py             PE 級 mapping：給定 M0/C0/S/U 產生 SPad 內容 + 期望 psum，檢查上限
                             （M0≤32、C0·S≤16、壓縮後 weight≤192 pair），寫 pe_conv1d / pe_top TB 格式
