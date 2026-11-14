@@ -1,0 +1,6 @@
+# Text files are stored and checked out with LF; binaries untouched.
+* text=auto eol=lf
+*.pdf  binary
+*.pptx binary
+*.png  binary
+*.jpg  binary
