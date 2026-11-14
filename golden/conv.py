@@ -21,6 +21,12 @@
 # fc     : fully-connected layer (§III, Fig. 9c) = CONV whose filter covers the
 #          whole input (R = H, S = W), output M × 1 × 1 -> M values
 #
+# Bias (U11, decided 2026-11-11): the psum starts at bias[m] instead of 0, then
+# the MACs accumulate onto it (bias = initial psum value). bias = None: start
+# at 0. The bias width and format are not settled (U12): any int is taken, and
+# a bias or a bias + MAC sum that does not fit 20b is warned and logged like any
+# other overflow (term = "bias" / "mac").
+#
 # Raw 8b values: iact_value() turns an 8b iact pattern into its signed or
 # unsigned value; check_operands() rejects values outside the 8b ranges.
 #
@@ -60,20 +66,21 @@ def check_operands(x, W, iact_signed: bool):
 
 
 # 20b overflow record: one dict per wrapped accumulation
-#   {layer, m, f, e, c, r, s, before, product}; f, r = 0 for conv1d
+#   {layer, term, m, f, e, c, r, s, before, product}; f, r = 0 for conv1d;
+#   term "bias" (the initial value) has c = r = s = -1
 OVERFLOW_LOG = []
 OVERFLOW_PRINT_MAX = 5                  # warnings printed per layer, the rest only logged
 
 
-def _accumulate(acc: int, product: int, bits: int, layer: str, **pos) -> int:
+def _accumulate(acc: int, product: int, bits: int, layer: str, term: str = "mac", **pos) -> int:
     """acc + product, wrapped; records and warns when it does not fit `bits`."""
     total = acc + product
     wrapped = wrap(total, bits)
     if wrapped != total:
         same_layer = sum(o["layer"] == layer for o in OVERFLOW_LOG)
-        OVERFLOW_LOG.append(dict(layer=layer, before=acc, product=product, **pos))
+        OVERFLOW_LOG.append(dict(layer=layer, term=term, before=acc, product=product, **pos))
         if same_layer < OVERFLOW_PRINT_MAX:
-            print(f"WARNING {bits}b overflow: layer {layer} {pos}: "
+            print(f"WARNING {bits}b overflow: layer {layer} {term} {pos}: "
                   f"{acc} + {product} = {total} wraps to {wrapped}", file=sys.stderr)
         elif same_layer == OVERFLOW_PRINT_MAX:
             print(f"WARNING layer {layer}: more overflows, see OVERFLOW_LOG", file=sys.stderr)
@@ -84,9 +91,17 @@ def out_width(width: int, s: int, u: int) -> int:
     return (width - s) // u + 1
 
 
-def conv1d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv1d"):
-    """x: C0 × width iacts, W: M0 × C0 × S weights. Returns M0 × E psums.
-    Accumulation wraps at `bits` after every add, like the hardware."""
+def _start(bias, m, bits, layer, **pos):
+    """Initial psum: 0, or bias[m] (checked against `bits`)."""
+    if bias is None:
+        return 0
+    return _accumulate(0, bias[m], bits, layer, term="bias", m=m, c=-1, r=-1, s=-1, **pos)
+
+
+def conv1d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv1d", bias=None):
+    """x: C0 × width iacts, W: M0 × C0 × S weights, bias: M0 values or None.
+    Returns M0 × E psums. Accumulation wraps at `bits` after every add, like
+    the hardware."""
     c0, width = len(x), len(x[0])
     m0, s = len(W), len(W[0][0])
     assert all(len(W[m]) == c0 for m in range(m0))
@@ -94,7 +109,7 @@ def conv1d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv1d"):
     out = [[0] * E for _ in range(m0)]
     for m in range(m0):
         for e in range(E):
-            acc = 0
+            acc = _start(bias, m, bits, layer, f=0, e=e)
             for c in range(c0):
                 for k in range(s):
                     acc = _accumulate(acc, W[m][c][k] * x[c][e * u + k], bits, layer,
@@ -103,8 +118,9 @@ def conv1d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv1d"):
     return out
 
 
-def conv2d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv2d"):
-    """x: C × H × Wd, W: M × C × R × S. No padding. Returns M × F × E."""
+def conv2d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv2d", bias=None):
+    """x: C × H × Wd, W: M × C × R × S, bias: M values or None. No padding.
+    Returns M × F × E."""
     C, H, Wd = len(x), len(x[0]), len(x[0][0])
     M, R, S = len(W), len(W[0][0]), len(W[0][0][0])
     F, E = out_width(H, R, u), out_width(Wd, S, u)
@@ -112,7 +128,7 @@ def conv2d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv2d"):
     for m in range(M):
         for f in range(F):
             for e in range(E):
-                acc = 0
+                acc = _start(bias, m, bits, layer, f=f, e=e)
                 for c in range(C):
                     for r in range(R):
                         for k in range(S):
@@ -122,18 +138,20 @@ def conv2d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv2d"):
     return out
 
 
-def conv2d_dw(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv2d_dw"):
-    """Depth-wise: x: C × H × Wd, W: C × R × S (one filter per channel).
+def conv2d_dw(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv2d_dw", bias=None):
+    """Depth-wise: x: C × H × Wd, W: C × R × S (one filter per channel),
+    bias: C values or None.
     Channel multiplier 1 (docs/baseline-deviations.md). No padding. Returns
     C × F × E. An overflow's layer name carries the channel, its c and m are 0."""
     assert len(W) == len(x)
-    return [conv2d([x[c]], [[W[c]]], u, bits, f"{layer} ch{c}")[0] for c in range(len(x))]
+    return [conv2d([x[c]], [[W[c]]], u, bits, f"{layer} ch{c}",
+                   None if bias is None else [bias[c]])[0] for c in range(len(x))]
 
 
-def fc(x, W, bits: int = PSUM_BITS, layer: str = "fc"):
-    """x: C × H × Wd, W: M × C × H × Wd. Returns M outputs."""
+def fc(x, W, bits: int = PSUM_BITS, layer: str = "fc", bias=None):
+    """x: C × H × Wd, W: M × C × H × Wd, bias: M values or None. Returns M outputs."""
     assert len(W[0]) == len(x) and len(W[0][0]) == len(x[0]) and len(W[0][0][0]) == len(x[0][0])
-    return [o[0][0] for o in conv2d(x, W, 1, bits, layer)]
+    return [o[0][0] for o in conv2d(x, W, 1, bits, layer, bias)]
 
 
 def rand_iact(rng, shape, sparsity: float, signed: bool):
@@ -216,3 +234,30 @@ if __name__ == "__main__":
         except AssertionError:
             pass
     print("operand ranges: PASS (5/5)")
+
+    # 6. bias = initial psum: equals no-bias result + bias while nothing wraps
+    n = 0
+    for _ in range(100):
+        C, M, R, S, u = rng.randint(1, 3), rng.randint(1, 4), rng.randint(1, 3), rng.randint(1, 3), 1
+        H, Wd = R + rng.randint(0, 2), S + rng.randint(0, 2)
+        x = rand_iact(rng, (C, H, Wd), 0.3, signed=True)
+        W = rand_weight(rng, (M, C, R, S), 0.3)
+        b = [rng.randint(-50000, 50000) for _ in range(M)]
+        ref, got = conv2d(x, W, u), conv2d(x, W, u, bias=b)
+        assert got == [[[wrap(v + b[m]) for v in row] for row in ref[m]] for m in range(M)]
+        n += 1
+    assert conv1d([[1, 2]], [[[3, 4]]], 1, bias=[100]) == [[111]]
+    assert conv2d_dw([[[1]], [[2]]], [[[5]], [[7]]], 1, bias=[1, -1]) == [[[6]], [[13]]]
+    assert fc([[[1, 1]]], [[[[2, 3]]], [[[1, 1]]]], bias=[10, -2]) == [15, 0]
+    print(f"bias as initial psum: PASS ({n + 3}/{n + 3})")
+
+    # 7. bias overflow: the bias itself, and bias + MACs past 2^19 - 1
+    OVERFLOW_LOG.clear()
+    conv1d([[1]], [[[1]]], 1, bias=[1 << 19], layer="Lb")
+    assert OVERFLOW_LOG[-1]["term"] == "bias" and OVERFLOW_LOG[-1]["layer"] == "Lb"
+    OVERFLOW_LOG.clear()
+    conv1d([[127, 127]], [[[127, 127]]], 1, bias=[(1 << 19) - 20000], layer="Lc")
+    o = OVERFLOW_LOG[0]
+    assert (o["term"], o["layer"], o["m"], o["e"], o["s"]) == ("mac", "Lc", 0, 0, 1)
+    OVERFLOW_LOG.clear()
+    print("bias overflow recorded: PASS (2/2)")

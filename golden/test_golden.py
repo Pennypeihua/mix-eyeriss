@@ -112,6 +112,27 @@ class ConvReference(unittest.TestCase):
                          dict(layer="L3", f=0, e=0, r=2, s=4))       # MAC number 2*6 + 4 + 1 = 17
         OVERFLOW_LOG.clear()
 
+    def test_bias_initial_psum(self):
+        x = [[1, 2, 3]]
+        W = [[[1, 1]], [[2, -1]]]
+        self.assertEqual(conv1d(x, W, 1, bias=[10, -10]), [[13, 15], [-10, -9]])
+        self.assertEqual(conv1d(x, W, 1, bias=[0, 0]), conv1d(x, W, 1))
+
+    def test_bias_overflow_warns_with_position(self):
+        OVERFLOW_LOG.clear()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            # bias 2^19 - 100 fits; + 127*127 at e = 1 does not
+            conv1d([[0, 127]], [[[127]]], 1, layer="FC6", bias=[(1 << 19) - 100])
+        o = OVERFLOW_LOG[0]
+        self.assertEqual((o["layer"], o["term"], o["m"], o["e"], o["s"]), ("FC6", "mac", 0, 1, 0))
+        self.assertIn("layer FC6 mac", err.getvalue())
+        OVERFLOW_LOG.clear()
+        with contextlib.redirect_stderr(io.StringIO()):
+            conv1d([[0]], [[[0]]], 1, layer="L", bias=[-(1 << 19) - 1])   # the bias alone
+        self.assertEqual(OVERFLOW_LOG[0]["term"], "bias")
+        OVERFLOW_LOG.clear()
+
     def test_one_pe_window_cannot_overflow(self):
         # C0·S <= 16 MACs: 16 * 255 * 128 = 522240 <= 2^19 - 1
         OVERFLOW_LOG.clear()
