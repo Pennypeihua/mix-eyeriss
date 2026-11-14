@@ -86,7 +86,7 @@ NCKU 電機系大學部專題（senior project）。目標：
 - 已完成（NoC，testbench 全 PASS）：三種 mesh router（`noc_mesh_iact` / `weight` / `psum`，§III-C、Table II），單顆 router，還沒接成 mesh
 - 已完成（GLB，testbench 全 PASS）：`glb_cluster`（Table II，一個 cluster 合成過）
 - 已完成（cluster，testbench 全 PASS）：`noc_local`、`cluster_top`，單一 cluster 由 TB 當 controller 跑整層 CONV
-- 下一步：Step 5（mesh、controller / command）。step 劃分與未定義項目要先跟使用者確認。
+- 進行中（Step 5）：2×1 垂直 mesh 完成（`mesh_top`、`mesh_conv_tb` PASS）。下一步 1×2 水平，再 8×2（只做模擬）；controller / command 在 Step 6。
 - 未驗證：U7/U10 的 SPad 上限 assertion 包在 `ifndef SYNTHESIS` 裡，還沒用合成確認硬體不受影響。
   下次合成 `pe_top` 時，確認 LUT 和 FF 仍是 2,237 和 1,169（`syn/reports/pe_top_xc7z020clg400-1/util.rpt`，加 assertion 之前）。
 - 暫停（baseline 完成後才做）：多精度 MAC。`mult_2x2.v`（已完成）、`mult_16x16_dnc.v`（只有骨架）、
@@ -175,6 +175,7 @@ rtl/
   mem/
     dma_engine.v            DDR ↔ GLB 搬運（Phase 5）
   top/
+    mesh_top.v              ROWS×COLS 個 cluster 接成 mesh（N/S/H，psum 只有北到南），邊界 ready 接 1（B35）
     accelerator_top.v       頂層整合
 
 tb/
@@ -192,6 +193,8 @@ tb/
                             +vec= 換測資：build/cluster_conv_*_vectors.hex（bad_mask / bad_count / r2_bad_chain / deadlock 要 FAIL）；
                             +in_pct / +out_pct 控制 off-chip 速度；每層印 STATS（PE 的計算 / 輸出 / 等 iact 拍數）
   top/                      系統級：完整 CONV layer + NoC 4 modes 驗證
+  mesh/                     mesh_conv_tb.v：mesh_top（預設 2×1），Fig. 8 四種模式 + 跨 cluster psum 鏈；
+                            build/mesh_2x1_bad_{mode,mask}_vectors.hex 要 FAIL
 
 golden/                     Python reference models，跟 rtl 的 module 一一對應
   mult_2x2.py               2×2 + INT8 分解參考
@@ -209,13 +212,15 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   glb.py                    GLB：address generator、bank 模型、config 範圍檢查
   noc_local.py              routing beat、local NoC 遞送模型、規則 (a)(b) 檢查
   cluster.py                一個 cluster 跑一層 CONV：RS mapping、iact / weight / bias 資料流、期望輸出
+  mesh.py                   Fig. 8 對應表（B34）在 2×1 / 8×2 的 router 檢查；2×1 的 8b/8c/8d/8e + 跨 cluster psum 鏈
   noc_router.py             router 逐拍模型 + route table；檢查 8×2 mesh 上每顆 PE 剛好收到一次
   pe_mapping.py             PE 級 mapping：給定 M0/C0/S/U 產生 SPad 內容 + 期望 psum，檢查上限
                             （M0≤32、C0·S≤16、壓縮後 weight≤192 pair），寫 pe_conv1d / pe_top TB 格式
   test_golden.py            unittest：Fig. 16 CSC、SIMD 補零、conv、mapping 上限（python -m unittest test_golden）
 
 sim/Makefile                各 testbench 的 iverilog target
-syn/vivado_scripts/         synth_L.tcl（use_dsp=no）、synth_D.tcl、impl.tcl
+syn/vivado_scripts/         synth_pe / synth_mac / synth_glb / synth_router_chain（U6：16 個 router 的組合路徑）
+syn/bench/                  只給合成量測用的 wrapper（router_chain.v），不是設計的一部分
 syn/constraints/timing.xdc  clock constraint
 docs/plan.md                完整專題計畫（scope / phase / open questions / 參考文獻）
 docs/*-reading-notes.md     論文筆記

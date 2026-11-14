@@ -72,14 +72,19 @@ class DeadlockError(AssertionError):
 PE_BUF = 3                                # pe_load: 2-entry FIFO + beat register
 
 
-def check_deadlock(order, R, E, buf=PE_BUF):
-    """order[r]: list of (PE indices, window e, packet beats) router r sends."""
-    used = [pe_index(i, j) for i in range(R) for j in range(COLS)]
+def check_deadlock(order, R, E, buf=PE_BUF, columns=None):
+    """order[r]: list of (PE indices, window e, packet beats) router r sends.
+    columns: the psum chains as lists of PE indices (default: the R used rows
+    of each column of one cluster); a chain may span clusters (mesh.py)."""
+    if columns is None:
+        columns = [[pe_index(i, j) for i in range(R)] for j in range(COLS)]
+    col_of = {p: k for k, col in enumerate(columns) for p in col}
+    used = [p for col in columns for p in col]
     occ = {p: 0 for p in used}            # beats buffered, not yet written
     pend = {p: [] for p in used}          # [window, beats received, beats total]
     got = {p: -1 for p in used}           # last window packet written
     ran = {p: -1 for p in used}           # last window computed
-    out = [-1] * COLS                     # last window the column sent out
+    out = [-1] * len(columns)             # last window the column sent out
     pos = [[0, 0] for _ in order]         # (packet, beat) per router
     while True:
         moved = False
@@ -109,12 +114,12 @@ def check_deadlock(order, R, E, buf=PE_BUF):
                         pend[p][0] = [e, 0, n - have]
                     moved = True
             e = ran[p] + 1
-            if e < E and got[p] >= e and out[p % COLS] >= e - 1:
+            if e < E and got[p] >= e and out[col_of[p]] >= e - 1:
                 ran[p] = e
                 moved = True
-        for j in range(COLS):
+        for j, col in enumerate(columns):
             e = out[j] + 1
-            if e < E and all(ran[pe_index(i, j)] >= e for i in range(R)):
+            if e < E and all(ran[p] >= e for p in col):
                 out[j] = e
                 moved = True
         if all(o == E - 1 for o in out) and all(pp[0] == len(s) for pp, s in zip(pos, order)):

@@ -129,6 +129,12 @@ def stream_case(kind: str, mode: int, src_mask: int, n_words: int, rng):
 #   RouteConflictError  two srcs of one router send to the same dst (the router
 #                       does not arbitrate). Use this on the Step 5 Fig. 8 table.
 #   MeshLoopError       the walk comes back to a port it is still on
+#   MeshDeadEndError    data reaches a router whose mode has no route for the
+#                       port it came in on: that router holds it (ready = 0,
+#                       B10) and the whole multicast stalls for ever
+# dims = (rows, cols) of the mesh, default 8×2 (Table II). A dst that leads off
+# the mesh is a boundary: its ready is tied to 1 (U5, decided 2026-11-14), the
+# data just leaves.
 # check_no_comb_loop(): the signal dependencies of noc_router.v as a graph:
 #   src ready <- routed dst readys        e[i][j] <- src enable, src ready
 #   dst enable <- e[i][j]                 neighbour's src enable <- dst enable
@@ -152,25 +158,30 @@ class MeshLoopError(AssertionError):
     """The routes form a loop, or carry data both ways between two routers."""
 
 
-def _next_hop(row, col, dst):
+class MeshDeadEndError(AssertionError):
+    """Data enters a router that has no route for it (held for ever, B10)."""
+
+
+def _next_hop(row, col, dst, dims=(ROWS, COLS)):
     """(row, col, src port) the dst port leads to; None = PE, GLB or off the mesh."""
+    rows, cols = dims
     if dst == N and row > 0:
         return row - 1, col, S              # enters the upper router from its south
-    if dst == S and row < ROWS - 1:
+    if dst == S and row < rows - 1:
         return row + 1, col, N
-    if dst == H:
+    if dst == H and cols == 2:
         return row, 1 - col, H
     return None
 
 
-def mesh_walk(kind: str, modes, origins, routes=None):
+def mesh_walk(kind: str, modes, origins, routes=None, dims=(ROWS, COLS)):
     """Walk every source in origins = [(row, col) or (row, col, src port)], GLB
     if no port is given. routes overrides the kind's table (negative tests).
     Returns {cluster: times its PE dst fires}."""
     table = KINDS[kind]["routes"] if routes is None else routes
     driven, seen, on_path, got = {}, set(), set(), {}
 
-    def hop(row, col, src):
+    def hop(row, col, src, from_link=False):
         node = (row, col, src)
         if node in on_path:
             raise MeshLoopError(f"route loop through router {(row, col)} src {src}")
@@ -179,15 +190,17 @@ def mesh_walk(kind: str, modes, origins, routes=None):
         seen.add(node)
         on_path.add(node)
         mode = modes if isinstance(modes, int) else modes[(row, col)]
+        if from_link and not table[mode].get(src):
+            raise MeshDeadEndError(f"router {(row, col)} mode {mode} has no route for data from {src}")
         for dst in table[mode].get(src, []):
             other = driven.setdefault((row, col, dst), src)
             if other != src:
                 raise RouteConflictError(f"router {(row, col)} dst {dst}: src {other} and src {src}")
             if dst == PE:
                 got[(row, col)] = got.get((row, col), 0) + 1
-            nxt = _next_hop(row, col, dst)
+            nxt = _next_hop(row, col, dst, dims)
             if nxt:
-                hop(*nxt)
+                hop(*nxt, from_link=True)
         on_path.discard(node)
 
     for o in origins:
@@ -195,7 +208,7 @@ def mesh_walk(kind: str, modes, origins, routes=None):
     return got
 
 
-def check_no_comb_loop(kind: str, modes=None, routes=None):
+def check_no_comb_loop(kind: str, modes=None, routes=None, dims=(ROWS, COLS)):
     """Raises MeshLoopError if the ready / enable dependencies contain a cycle.
     modes: None = all modes together, int = one mode everywhere, dict = per router.
     Returns the number of dependency edges checked."""
@@ -205,7 +218,7 @@ def check_no_comb_loop(kind: str, modes=None, routes=None):
     def dep(signal, on):
         deps.setdefault(signal, set()).add(on)
 
-    for r, c in itertools.product(range(ROWS), range(COLS)):
+    for r, c in itertools.product(range(dims[0]), range(dims[1])):
         if modes is None:
             tables = list(table.values())
         else:
@@ -217,7 +230,7 @@ def check_no_comb_loop(kind: str, modes=None, routes=None):
                     dep(("e", r, c, src, dst), ("src_enable", r, c, src))
                     dep(("e", r, c, src, dst), ("src_ready", r, c, src))
                     dep(("dst_enable", r, c, dst), ("e", r, c, src, dst))
-                    nxt = _next_hop(r, c, dst)
+                    nxt = _next_hop(r, c, dst, dims)
                     if nxt:
                         dep(("dst_ready", r, c, dst), ("src_ready", *nxt))
                         dep(("src_enable", *nxt), ("dst_enable", r, c, dst))
@@ -364,32 +377,44 @@ if __name__ == "__main__":
                     assert bits in legal, (kind, mode, bits)
                 except RouteConflictError:
                     assert bits not in legal, (kind, mode, bits)
+                except MeshDeadEndError:              # uniform psum modes: the router below
+                    assert kind == "psum"             # has in_sel = GLB, no conflict involved
                 n += 1
     print(f"one router, conflict iff src set illegal: PASS ({n}/{n})")
 
     # all GLBs at once in unicast is legal (Fig. 8b); per-router modes work too
     assert len(mesh_walk("iact", 0, clusters)) == ROWS * COLS
-    modes = {c: 1 if c[0] < 4 else 2 for c in clusters}          # H above, V below
+    modes = {c: 1 if c[0] < 4 else 0 for c in clusters}          # H above, unicast below
     got = mesh_walk("iact", modes, [(0, 0), (1, 1), (4, 0), (4, 1)])
-    assert set(got) == {(r, c) for r in (0, 1, 4, 5, 6, 7) for c in range(COLS)}
+    assert set(got) == {(0, 0), (0, 1), (1, 0), (1, 1), (4, 0), (4, 1)}
     bad = 0
-    for origins in ([(0, 0), (0, 1)], [(4, 0), (5, 0)]):
+    for origins in ([(0, 0), (0, 1)], [(1, 0), (1, 1)]):
         try:
             mesh_walk("iact", modes, origins)
         except RouteConflictError:
             bad += 1
     assert bad == 2
-    print("mixed modes and full unicast: PASS (4/4)")
+    # V multicast always runs to the end of the column: next to H routers it
+    # sends data into a router with no route for it
+    try:
+        mesh_walk("iact", {c: 1 if c[0] < 4 else 2 for c in clusters}, [(4, 0)])
+        raise SystemExit("FAIL (dead end not flagged)")
+    except MeshDeadEndError:
+        pass
+    print("mixed modes, full unicast, dead end: PASS (5/5)")
 
     # 6. rule (b): no loops. Every kind × mode × origin, then all modes together.
-    n = 0
+    n = dead = 0
     for kind, k in KINDS.items():
         for mode in k["routes"]:
             for c in clusters:
                 for src in k["src"]:
-                    mesh_walk(kind, mode, [(*c, src)])
+                    try:
+                        mesh_walk(kind, mode, [(*c, src)])
+                    except MeshDeadEndError:          # e.g. psum PE -> S with in_sel = GLB below
+                        dead += 1
                     n += 1
-    print(f"every mode × origin × src, no loop: PASS ({n}/{n})")
+    print(f"every mode × origin × src, no loop: PASS ({n}/{n}; {dead} dead ends in uniform psum modes)")
     n = 0
     for kind, k in KINDS.items():
         n += check_no_comb_loop(kind)                            # all modes together

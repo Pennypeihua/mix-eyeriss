@@ -49,6 +49,10 @@ D1 的影響只在功耗，不影響結果：被 gate 的 lane 不讀也不寫 p
 | B31 | PE config | 每顆 PE 一組靜態 cfg | §II：每層的 command 含每顆 PE 的 workload distribution | 2026-11-14 | `cluster_top.v` |
 | B32 | Step 4 的 controller | TB 當 controller：靜態 config、GLB start pulse、off-chip 資料流。真正的 controller 和 command 格式留到 Step 5 / 6 | §II 的 2134-bit command 沒公開 | 2026-11-14 | `cluster_conv_tb` |
 | B33 | cluster TB 的 mapping 和 iact 順序 | v1 的 RS mapping：PE(i, j) 拿 filter 第 i 列、ifmap 第 i+j 列，第 j 個 column 輸出第 j 列；ifmap 第 h 列放在 iact bank / router h mod 3。每個 router 依 window 交錯送：每個 window e，依序送它負責的每一列的第 e 個封包。**2026-11-14 更正**：之前寫「整列送完才換下一列會 deadlock」是推論，沒有驗證過，而且不對。照列號由小到大整列送，這個 mapping 不會卡住，因為每個 column 的 3 列分屬 3 個不同的 router，PE 也能先緩衝一個小封包。router 1 先送完第 4 列才送第 1 列，就會卡住。這兩個結果 golden（U17 的檢查）和 RTL 一致 | Step 4 決定 7；mapping 不做搜尋 | 2026-11-14 | `golden/cluster.py`、`cluster_conv_tb` |
+| B34 | Fig. 8 四種模式怎麼對應到設定 | router mode 決定送到哪些 cluster，local NoC 的 mask（B29）決定 cluster 裡哪些 PE 收。8b = unicast + 一顆 PE；8d = unicast + 多顆 PE；8c = 經 mesh 送到所有目標 cluster（broadcast）+ 全部 PE；8e = 同一個 cluster 的幾個來源，各自經 mesh 送到所有目標 cluster + 部分 PE。不需要「經過但不收下」的 mode | 使用者讀 Fig. 8（PDF 第 6 頁，2×1、每個 cluster 2 個 router / 2 顆 PE）後確認；正文只寫 8b、8c（§III-B） | 2026-11-14 | `golden/mesh.py`（2×1 和 8×2 都用 B11 (a)、dead end、`check_no_comb_loop` 驗證）、`mesh_conv_tb`（2×1，四種各跑一次） |
+| B35 | mesh 邊界（原 U5） | 選 (a)：沒有鄰居的 dst 把 ready 接 1，資料送出去就沒了；沒有鄰居的 src 不會收到資料。golden 先擋掉依賴邊界的錯誤設定：B11 加一條 dead end 檢查，資料進到一個沒有 route 的 router（會被 B10 擋住、整個 multicast 卡死）就報錯。例：V multicast 一定會走到 column 的盡頭，旁邊的 router 如果是 H mode 就是 dead end | 使用者決定 | 2026-11-14 | `mesh_top.v`、`golden/noc_router.py` `MeshDeadEndError` |
+| B36 | psum 鏈跨 cluster（原 U15） | 只允許 P = 1：鏈起點的 cluster 讀 bias，中間的 cluster 往下傳，終點的 cluster 寫進自己的 GLB、送 off-chip。psum router 的 mode：起點 {out_sel=1, in_sel=0}、中間 {1, 1}、終點 {0, 1} | psum NoC 只有北到南（§III-C-3），多趟時讀寫端對不上 | 2026-11-14 | `golden/mesh.py` `psum_chain_modes` / `check_psum_chain`（2×1 和 8×2）、`mesh_conv_tb`（8d + 跨 cluster 鏈） |
+| B37 | 送資料的順序（原 U17） | 固定依 window 交錯送；每一層的 config 都要先過 `check_deadlock`（跨 cluster 的鏈也算） | 使用者決定 | 2026-11-14 | `golden/cluster.py`、`golden/mesh.py` |
 | B12 | iact 實際要存的 word 超過 16 | 報錯，不自動截斷。C0·S ≤ 16 是 window 大小（§IV-A），另外實際存的 word 也要 ≤ 16（SPad 16×12b，Fig. 17）。因為整段存（下面的算式），實際存的可能比 C0·S 多 | SPad 只有 16 格 | 2026-11-07 | `golden/pe_mapping.py`、`test_golden.py` `test_iact_window_stored_words` |
 | B13 | 20b 累加溢位 | RTL wrap（二補數）。golden 的 conv 參考遇到溢位印 warning，並在 `OVERFLOW_LOG` 記下 layer 和位置（m、f、e、c、r、s） | §II 只說 20b 累加，沒寫溢位 | 2026-11-07 | `golden/conv.py`、`test_golden.py` |
 | B14 | depth-wise 的 channel multiplier | 假設為 1（每個 channel 一個 filter） | §III 只說 DW 層沒有 input / output channel 可以 tiling，沒寫更一般的情況 | 2026-11-07 | `golden/conv.py` `conv2d_dw` |
@@ -67,12 +71,12 @@ B18 的合成結果（`xc7z020clg400-1`，一個 `glb_cluster`，OOC，只到 sy
 
 | # | 問題 | 何時決定 |
 |---|---|---|
-| U5 | 8×2 mesh 邊界 router 沒接東西的 dst（例如最上面一列的 N）怎麼處理，否則 V multicast / broadcast 會卡住。兩個做法選一個：(a) 邊界的 ready 接 1；(b) 邊界 router 的 route table 不 enable 這些 dst | mesh 整合時 |
-| U6 | router 之間要不要加 pipeline 暫存器。論文只說 router 主要是 mux（§III-C），目前純組合（B9） | Step 5 合成看 timing 後 |
+| U6 | router 之間要不要加 pipeline 暫存器。目前維持純組合。量測：16 個 iact router 串成一條（`syn/bench/router_chain.v`，暫存器到暫存器，mode 也從暫存器來），`xc7z020clg400-1` 合成後（沒有 place & route）最差路徑 10.435 ns、14 級 logic（LUT3 ×1、LUT5 ×8、LUT6 ×5），從最後幾顆 router 的 PE ready 一路到第一顆 router。以 200 MHz（5 ns，Table IV）算 WNS −6.043 ns；大約只跑得到 95 MHz 左右（推估，路由後通常更慢）。2 個 router 時只有 1 級 | 使用者看數字決定 |
 | U12 | bias 的位寬和格式（論文沒寫）。golden 目前接受任何整數，超出 20b 就 warning | 等 workload 決定 |
-| U15 | psum 鏈跨多個 cluster 時：bias 寫在鏈起點 cluster 的 GLB（B25），但每趟的 psum 從鏈終點 cluster 的最上面那顆 PE 寫回它自己的 GLB，下一趟又要從起點讀。兩邊對不上，要在 mapping / config 時決定。Step 4 只有單一 cluster，沒有這個問題 | Step 5 |
+| U18 | 8e 在 8×2 上是否需要只送給一部分 cluster：Fig. 8 只畫 2×1。如果需要，要回頭討論「經過但不收下」的 mode | 8×2 時 |
+| U19 | routing beat 跟著資料走過 mesh，每個收到的 cluster 都用同一個 mask。不同 cluster 要不同 mask 的情況論文沒討論（例：8d + 跨 cluster 鏈的 ifmap 列兩個 cluster 都要用，但對應的 PE 不同，所以 Step 5 讓兩個 GLB 各存一份、unicast 送） | 待討論 |
+| U20 | controller 和 command 格式（Step 6）。照目前的 cfg port 估算，每個 cluster 約 1,000 bit、16 個 cluster 約 16,000 bit；論文整顆晶片只用 2134 bit（§II），代表很多欄位共用。這是估算，還沒逐欄位算 | Step 6 |
 | U16 | routing beat 的額外 beat 和 iact NoC 是不是瓶頸。每個封包多一拍：dense layer 每趟 78 拍 iact 裡有 24 拍是 routing beat（31%），sparse 約 26%。在 `cluster_conv_tb` 量每顆 PE 的拍數（量的範圍是每一趟讀 iact 到算完；off-chip 全速，`+in_pct=100 +out_pct=100`；12 顆 PE 平均，兩趟加總）：dense 324 拍裡計算（RUN + DRAIN）200、輸出（OUT）69、等 iact 46、其他 8；sparse 245 拍裡計算 114、輸出 79、等 iact 43、其他 8。等 iact 的拍數中，dense 28、sparse 27 拍發生在每趟第一個 window 之前（啟動延遲），之後平均每個 window 約 3 拍。每個 router 每趟只送約 26 拍，約佔一趟的 16%。**判斷：iact NoC 不是瓶頸**，比較大的額外成本是輸出（column 一起往上送）。設計不改 | Step 5 評估效能時再看 |
-| U17 | 送資料的順序要避免 deadlock。`golden/cluster.py` 的 `check_deadlock()` 以 beat 為單位模擬送資料順序，規則跟 `noc_local` / `pe_load`（每顆 PE 可緩衝 3 個 beat：FIFO 2 格加 header 暫存）/ `pe_top` / column 鏈相同，卡住就報錯。驗證：window 交錯、整列由小到大兩種順序會過，router 1 先送第 4 列會報錯；另外 10 個隨機順序（5 個判定會卡、5 個判定不會卡）跟 RTL 的結果全部一致。Step 5 的 controller 產生的順序都要過這個檢查 | Step 5 |
 
 ## 附註
 
