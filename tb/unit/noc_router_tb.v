@@ -65,7 +65,7 @@ module noc_router_tb;
         for (j = 0; j < N; j = j + 1) begin
             cnt = 0;
             for (i = 0; i < N; i = i + 1)
-                if (dut.u_router.e[i*N + j] === 1'b1) cnt = cnt + 1;
+                if (dut.u_router.enable[i*N + j] === 1'b1) cnt = cnt + 1;
             if (cnt > 1) conflict = 1'b1;
         end
     endfunction
