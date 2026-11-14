@@ -158,7 +158,9 @@ rtl/
     glb_mem.v               一個 SRAM bank，1R1W、同步讀 1 拍，RAM_STYLE 參數選 block / distributed。
                             同一拍讀寫同一位址禁止，模擬時讀到 X
     glb_agen.v              address generator：{base, len, stride, repeat}，欄位寬度是參數
-    glb_bank.v              bank + 讀寫 agen + 靜態 bypass（iact: off-chip → router；psum: router → off-chip，40b 原樣）
+    glb_bank.v              bank + 讀寫 agen + 靜態 bypass（iact: off-chip → router；psum: router → off-chip，40b 原樣）。
+                            psum 趟數計數器（cfg_passes = P ≥ 1）：每個 tile 第 0 個寫入 run 寫 bias（off-chip）或 0，
+                            第 1..P−1 個寫 router 的 psum，之後 router → off-chip（最後一趟）
     glb_cluster.v           GLB cluster，12 KB：iact 3×(512×24b)、psum 4×(384×40b)、3 條 weight 純接線（Table II）
   noc/
     noc_router.v            通用 router（Fig. 11，純組合）：N_SRC/N_DST/WIDTH + route table。

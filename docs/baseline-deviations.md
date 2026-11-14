@@ -34,12 +34,15 @@ D1 的影響只在功耗，不影響結果：被 gate 的 lane 不讀也不寫 p
 | B16 | GLB address generator | `{base, len, stride, repeat}`：repeat 趟，每趟連續 len 個位址，第 k 趟從 base + k·stride 開始。欄位寬度是參數，config 先用靜態 `cfg_*` port | §II 只提每層一個 2134-bit command，內容沒公開 | 2026-11-07 | `glb_agen.v`、`glb_agen_tb` |
 | B17 | GLB 同一拍讀寫同一位址 | 禁止，由 config 保證。TB 用 assertion 檢查。RTL 不依賴讀到的值：模擬時 `glb_mem` 回 X | 論文沒寫；BRAM 的 write mode 未定（Vivado 報告：寫 port READ_FIRST、讀 port WRITE_FIRST） | 2026-11-07 | `glb_mem.v`、`glb_tb`、`glb_mem_tb` |
 | B18 | GLB 的記憶體實作 | 同一份 RTL，`RAM_STYLE` 參數切換，預設 block。一個 cluster 的合成結果見下面 | 論文是 ASIC SRAM | 2026-11-07 | `syn/vivado_scripts/synth_glb.tcl` |
-| B19 | GLB bypass | 每個 bank 一個靜態 bit。iact：off-chip → router，bank 不動作。psum：router → off-chip，寫入不動作，讀取照常（最後一趟要讀回存的 psum）。沒有地方去的資料 ready = 0，不丟棄 | §II、§III-C 只說可接 off-chip | 2026-11-07 | `glb_bank.v`、`glb_tb` |
+| B19 | GLB bypass 與 off-chip 路徑 | 每個 bank 一個靜態 bit。iact：off-chip → router，bank 不動作。psum：router → off-chip，寫入不動作，讀取照常（最後一趟要讀回存的 psum）。沒有地方去的資料 ready = 0，不丟棄。**2026-11-14 修改（因為 B25 選了 A）**：psum bank 新增 off-chip → bank 的寫入路徑，只用來在每個 tile 開始前寫入 bias；bank → off-chip 的讀出路徑仍然不開，所以 B23 不變 | §II、§III-C 只說可接 off-chip。off-chip → psum bank 這條路論文沒寫：§II 只寫 iact 可以從 off-chip 存進 GLB，psum 只寫離開 PE cluster 後存進 GLB | 2026-11-07，2026-11-14 修改 | `glb_bank.v`、`glb_tb`（寫入路徑待實作） |
 | B20 | weight 通道 | `rtl/glb/` 留 3 條純接線，off-chip → weight router，不存（§II、§III-C-2） | 接線位置跟論文一致 | 2026-11-07 | `glb_cluster.v` |
 | B21 | SPad 上限的檢查 | 五個 SPad 都只在模擬檢查（`ifndef SYNTHESIS`，超過就 `$fatal`），硬體不檢查：iact addr 9 段、iact data 16 word（含 ring 裡已有的）、weight addr 16 行（sparse）、weight data 96 word（`pe_load`），psum M0 ≤ 32（`pe_psum`）。硬體真的收到會蓋掉舊資料，由 golden 擋（B5、B12） | 使用者決定；上限出自 §IV-A、Fig. 17 | 2026-11-11 | `pe_load.v`、`pe_psum.v`、`spad_limit_tb`（每個上限各測剛好等於、超過 1） |
 | B22 | psum 何時存 GLB、何時送 off-chip（原 U8） | config 每層只下一次，但要能寫明「前面幾趟的 psum 存 GLB，最後一趟改送 off-chip」，由硬體的趟數計數器自動切換。欄位怎麼排在 Step 5 定。目前 `glb_bank` 的 bypass 還是靜態 bit，Step 5 改 | §II：psum 一律存 GLB，只有最終 output 跳過 GLB；§II 的 command 整層靜態不變 | 2026-11-11 | （Step 5） |
 | B23 | 一個 tile 的 psum 放不放得下 GLB | 每個 psum bank 在趟與趟之間存的 psum ≤ 384 word × 2 = 768 個，最多 4 個 bank；放不下就報錯。因為 psum bank 沒有通往 off-chip 的路（B19），中途不能搬出去 | 使用者決定 | 2026-11-11 | `golden/glb.py` `check_psum_tile` |
-| B24 | address generator 欄位寬度（原 U9） | 預設 ADDR 9b、LEN 10b、STRIDE 9b、REPEAT 8b，**暫定**。超出欄位範圍時 golden 報錯，不截斷 | 使用者同意暫定值；論文沒寫 | 2026-11-11 | `golden/glb.py` `check_agen`、`glb_agen.v` |
+| B24 | address generator 欄位寬度（原 U9） | 預設 ADDR 9b、LEN 10b、STRIDE 9b、REPEAT 8b，趟數 PASS 4b（2026-11-14 加），**暫定**。超出欄位範圍時 golden 報錯，不截斷 | 使用者同意暫定值；論文沒寫 | 2026-11-11 | `golden/glb.py` `check_agen`、`glb_agen.v` |
+| B25 | bias（原 U11） | bias 當作 psum 初始值：只在 psum 鏈起點的 cluster、每個 output tile 的第一趟送入，條件跟 U4 相同。沒有 bias 的層送 0，0 或 bias 由每層靜態的 config bit 選；**2026-11-14（原 U14）：送 0 = bank 自己在 bias run 寫 0**，不需要 off-chip 送資料。理由：有沒有 bias 走同一條路，只要測一套。代價：沒有 bias 的層每個 tile 也多花 W 拍（每個 bank），之後評估時再看要不要改成在讀取端送 0。**bias 從哪裡來：A**（2026-11-14）：每個 tile 開始前，從 off-chip 把 bias 寫進 psum bank（B19 的新路徑），只有 psum 鏈起點的 cluster 寫 | 論文沒提 bias。參考 OpenEye（arXiv:2606.01450 §2.4；commit 31ec523 的 `OpenEye_FPGA.v` GET_BIAS 和 psum buffer），只作參考，RTL 自己寫 | 2026-11-11，2026-11-14 選 A | `golden/conv.py`（`bias=`，bias 和累加超出 20b 會 warning 並記下 layer / 位置） |
+| B26 | column 最下面那顆 PE 第一趟的 psum 初始值（原 U4） | **GLB 先寫 0**（2026-11-14）：跟 bias 同一個寫入 run（B25），bias_en = 0 時寫 0。U4 選項 B 的「讀取時第一趟送 0」不做（之前沒有實作，所以沒有要拿掉的 RTL） | 跟 B25 同一個理由：只有一條路徑；代價同 B25 | 2026-11-14 | `glb_bank.v`、`glb_tb`（`bias_en = 0` 的 tile） |
+| B27 | psum bank 的寫入來源怎麼切換（原 U13） | **趟數計數器**，跟 B22 共用。每層靜態設定 P（`cfg_passes`，P = 0 表示不用計數器）。每個 tile 有 P 個寫入 run：第 0 個寫 bias（或 0），第 1..P−1 個寫 router 回來的 psum；P 個做完 tile 就結束，router 回來的資料改送 off-chip（最後一趟）；下一個寫入 start 開始新的 tile。P = 1 時只有寫 bias。controller 要等最後一趟送完，才能開始下一個 tile。另外只在模擬加一條檢查：tile 裡第 r 個讀取 run 只能讀第 r 個寫入 run 寫過的位址（B17 只抓得到同一拍，抓不到讀得比寫快） | B22、B19（最後一趟 bank 只讀不寫）；論文只寫每層 command 靜態不變（§II） | 2026-11-14 | `glb_bank.v`（`sim_stale`）、`glb_tb`（P = 1、2、3、4、5，含 bias 和 0，每種 2–3 個 tile） |
 | B12 | iact 實際要存的 word 超過 16 | 報錯，不自動截斷。C0·S ≤ 16 是 window 大小（§IV-A），另外實際存的 word 也要 ≤ 16（SPad 16×12b，Fig. 17）。因為整段存（下面的算式），實際存的可能比 C0·S 多 | SPad 只有 16 格 | 2026-11-07 | `golden/pe_mapping.py`、`test_golden.py` `test_iact_window_stored_words` |
 | B13 | 20b 累加溢位 | RTL wrap（二補數）。golden 的 conv 參考遇到溢位印 warning，並在 `OVERFLOW_LOG` 記下 layer 和位置（m、f、e、c、r、s） | §II 只說 20b 累加，沒寫溢位 | 2026-11-07 | `golden/conv.py`、`test_golden.py` |
 | B14 | depth-wise 的 channel multiplier | 假設為 1（每個 channel 一個 filter） | §III 只說 DW 層沒有 input / output channel 可以 tiling，沒寫更一般的情況 | 2026-11-07 | `golden/conv.py` `conv2d_dw` |
@@ -58,9 +61,10 @@ B18 的合成結果（`xc7z020clg400-1`，一個 `glb_cluster`，OOC，只到 sy
 
 | # | 問題 | 何時決定 |
 |---|---|---|
-| U4 | 一個 PE column 最下面那顆 PE 的 `psum_in` 由誰餵 0：PE 內加 bypass，還是 cluster 級接常數 0。目前 `psum_out_enable = o_valid && psum_in_enable`（`pe_psum.v`），每顆 PE 都一定要收到 `psum_in` | Step 4 |
 | U5 | 8×2 mesh 邊界 router 沒接東西的 dst（例如最上面一列的 N）怎麼處理，否則 V multicast / broadcast 會卡住。兩個做法選一個：(a) 邊界的 ready 接 1；(b) 邊界 router 的 route table 不 enable 這些 dst | mesh 整合時 |
 | U6 | router 之間要不要加 pipeline 暫存器。論文只說 router 主要是 mux（§III-C），目前純組合（B9） | Step 5 合成看 timing 後 |
+| U12 | bias 的位寬和格式（論文沒寫）。golden 目前接受任何整數，超出 20b 就 warning | 等 workload 決定 |
+| U15 | psum 鏈跨多個 cluster 時：bias 寫在鏈起點 cluster 的 GLB（B25），但每趟的 psum 從鏈終點 cluster 的最上面那顆 PE 寫回它自己的 GLB，下一趟又要從起點讀。兩邊對不上，要在 mapping / config 時決定。Step 4 只有單一 cluster，沒有這個問題 | Step 5 |
 
 ## 附註
 

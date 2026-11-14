@@ -24,6 +24,19 @@
 #                 so a last pass can read stored psums and send outputs off-chip
 #   a word with nowhere to go is held (ready = 0), never dropped.
 #
+# Pass counter (psum banks, B22 / B25 / U13, decided 2026-11-14). cfg passes = P
+# >= 1 turns it on (P = 0: the static bypass bit above, kept for the unit
+# phases). One output tile = P passes and P write runs into the bank:
+#   write run 0      bias: from off-chip (bias_en = 1) or zeros made by the bank
+#                    (bias_en = 0, nothing comes from off-chip)
+#   write runs 1..P-1  router -> bank (psums of passes 0..P-2)
+#   after run P-1    the last pass: router -> off-chip, nothing written
+# The bank counts write runs. When all P are done the tile is "done": router
+# words go off-chip, and the next write start begins a new tile (bias again).
+# The controller has to start the next tile only after the last pass has
+# drained. Read run r of a tile must read what write run r wrote: simulation
+# flags any read of an address that this tile's run r has not written yet.
+#
 # write_rtl_vectors(): vectors for tb/unit/glb_agen_tb.v, glb_mem_tb.v, glb_tb.v
 
 import random
@@ -35,6 +48,8 @@ WEIGHT_WIDTH = 24
 N_IACT, N_PSUM, N_WEIGHT = 3, 4, 3
 ADDR_W, LEN_W, STRIDE_W, REPEAT_W = 9, 10, 9, 8     # default field widths, provisional (U9)
 PSUMS_PER_WORD = 2                                   # 40b psum word = two 20b psums
+PASS_W = 4                                           # passes per tile field, provisional
+PSUM_LANE_W = 20
 
 
 class GLBConfigError(ValueError):
@@ -63,6 +78,16 @@ def check_psum_tile(psums_per_bank):
             raise GLBConfigError(f"psum bank {i}: {n} psums = {words} words > {PSUM['depth']}")
 
 
+def bias_words(bias, m0, n_pos):
+    """Bias write stream in psum storage order (pe_psum output order): for each
+    output position, ceil(m0/2) words, word k = {bias[2k+1], bias[2k]} (lane 0
+    in [19:0]). For an odd m0 the unused lane is 0."""
+    mask = (1 << PSUM_LANE_W) - 1
+    b = list(bias) + [0] * (m0 % 2)
+    pairs = [(b[2 * k] & mask) | ((b[2 * k + 1] & mask) << PSUM_LANE_W) for k in range(len(b) // 2)]
+    return pairs * n_pos
+
+
 def agen_addrs(base, length, stride, repeat):
     """Addresses of one run, in order."""
     return [base + k * stride + i for k in range(repeat) for i in range(length)]
@@ -75,13 +100,25 @@ class Bank:
         self.kind, self.rng = kind, rng
         self.depth, self.width = kind["depth"], kind["width"]
         self.mem = {}
+        # pass counter (P >= 1 only)
+        self.done = True             # between tiles: the next write start is a bias run
+        self.k = 0                   # write runs done in this tile
+        self.tile = 0
+        self.rd_run = 0
+        self.tag = {}                # address -> (tile, write run) that wrote it
 
     def words(self, n):
         return [self.rng.getrandbits(self.width) for _ in range(n)]
 
-    def phase(self, wr=None, rd=None, n_in=None, bypass=0, pct=100, collide=False):
+    def phase(self, wr=None, rd=None, n_in=None, bypass=0, pct=100, collide=False,
+              passes=0, bias_en=1, bias=None, n_bias=0, stale=False, ipct=None):
         """wr, rd: (base, len, stride, repeat) or None = not started. n_in: words
-        offered on the in port (default: what the write run takes)."""
+        offered on the in port (default: what the write run takes).
+        passes >= 1: pass counter mode (psum), see the header; bias: the bias
+        words for a bias run, n_bias: bias words offered otherwise (held).
+        stale: this phase reads ahead of the bias run on purpose."""
+        if passes:
+            return self._counter_phase(wr, rd, n_in, pct, passes, bias_en, bias, n_bias, stale, ipct)
         wr_f = wr or (0, 0, 0, 0)
         rd_f = rd or (0, 0, 0, 0)
         check_agen(self.depth, *wr_f)
@@ -107,18 +144,107 @@ class Bank:
         if ra:
             src = self.mem if collide else before
             rt = [src[a] for a in ra]
-        return dict(bypass=bypass, wr=wr_f, rd=rd_f, wgo=int(wr is not None), rgo=int(rd is not None),
-                    pct=pct, collide=int(collide), data=data, n_sent=n_sent, rt=rt, oc=oc)
+        return _ph(bypass=bypass, wr=wr_f, rd=rd_f, wgo=int(wr is not None), rgo=int(rd is not None),
+                   pct=pct, collide=int(collide), data=data, n_sent=n_sent, rt=rt, oc=oc)
+
+    def _counter_phase(self, wr, rd, n_in, pct, passes, bias_en, bias, n_bias, stale, ipct):
+        assert self.kind is PSUM
+        wr_f, rd_f = wr or (0, 0, 0, 0), rd or (0, 0, 0, 0)
+        check_agen(self.depth, *wr_f)
+        check_agen(self.depth, *rd_f)
+        if not 1 <= passes < 1 << PASS_W:
+            raise GLBConfigError(f"passes = {passes} does not fit {PASS_W}b")
+        wa = agen_addrs(*wr_f) if wr else []
+        ra = agen_addrs(*rd_f) if rd else []
+        before = dict(self.mem)
+        n_in = 0 if n_in is None else n_in
+        data, bias_in = self.words(n_in), []
+        n_sent = n_btaken = 0
+        oc, rt = [], []
+
+        if wr:                                       # a write run starts
+            bias_run = self.done
+            if bias_run:
+                self.done, self.k = False, 0
+                self.tile += 1
+                self.rd_run = 0
+                words = list(bias) if bias_en else [0] * len(wa)
+                assert len(words) == len(wa), "bias stream must cover the write run"
+                bias_in, n_btaken = (words, len(wa)) if bias_en else (self.words(n_bias), 0)
+            else:                                    # router run k: router words go in
+                assert n_in >= len(wa), "a router run must get all its words"
+                words, n_sent = data, len(wa)
+                bias_in = self.words(n_bias)
+            assert stale or not (set(wa) & set(ra)), "read and write overlap"
+            for a, v in zip(wa, words):
+                self.mem[a] = v
+                self.tag[a] = (self.tile, self.k)
+            self.k += 1
+            if self.k == passes:
+                self.done = True
+        else:
+            bias_in = self.words(n_bias)
+            if self.done:                            # last pass: router -> off-chip
+                oc, n_sent = data, n_in
+        if ra:
+            if not stale:
+                bad = [a for a in ra if self.tag.get(a) != (self.tile, self.rd_run)]
+                assert not bad, f"read run {self.rd_run} of address {bad[0]} before it is written"
+                rt = [before[a] for a in ra]
+            else:
+                rt = [0] * len(ra)                   # not compared
+            self.rd_run += 1
+        return _ph(wr=wr_f, rd=rd_f, wgo=int(wr is not None), rgo=int(rd is not None), pct=pct,
+                   data=data, n_sent=n_sent, rt=rt, oc=oc, passes=passes, bias_en=bias_en,
+                   stale=int(stale), ipct=ipct, bias=bias_in, n_btaken=n_btaken)
+
+
+def _ph(**kw):
+    p = dict(bypass=0, wr=(0, 0, 0, 0), rd=(0, 0, 0, 0), wgo=0, rgo=0, pct=100, collide=0,
+             data=[], n_sent=0, rt=[], oc=[], passes=0, bias_en=0, stale=0, ipct=None,
+             bias=[], n_btaken=0)
+    p.update(kw)
+    if p["ipct"] is None:
+        p["ipct"] = 100 if p["pct"] == 100 else 75
+    return p
 
 
 def weight_phase(rng, n, pct):
     data = [rng.getrandbits(WEIGHT_WIDTH) for _ in range(n)]
-    return dict(bypass=0, wr=(0, 0, 0, 0), rd=(0, 0, 0, 0), wgo=0, rgo=0, pct=pct, collide=0,
-                data=data, n_sent=n, rt=data, oc=[])
+    return _ph(pct=pct, data=data, n_sent=n, rt=data)
 
 
-IDLE = dict(bypass=0, wr=(0, 0, 0, 0), rd=(0, 0, 0, 0), wgo=0, rgo=0, pct=100, collide=0,
-            data=[], n_sent=0, rt=[], oc=[])
+IDLE = _ph()
+
+
+def tile_flow(b, rng, passes, bias_en, n_tiles=2, m0=None, n_pos=None, base=None):
+    """Phases of one layer in pass counter mode: per tile a bias run, then for
+    each pass a read run (to the bottom PE) and the psums coming back (write
+    run, or off-chip on the last pass). Tiles 0 and 1 use the same region, so a
+    bias that is not rewritten shows. Router / bias words are also offered when
+    they must be held."""
+    m0 = m0 or rng.randint(1, 32)
+    n_pos = n_pos or rng.randint(1, 6)
+    w = -(-m0 // 2) * n_pos
+    out = []
+    for t in range(n_tiles):
+        start = base if base is not None else 0
+        if t >= 2:
+            start += w
+        region = (start, w, 0, 1)
+        pct = rng.choice([100, 50, 15])
+        bias = [rng.randint(-(1 << 19), (1 << 19) - 1) for _ in range(m0)]
+        # router words offered during the bias run are held; with P = 1 the tile
+        # is done right after it and they would legally go off-chip, so none then
+        out.append(b.phase(wr=region, n_in=3 if passes > 1 else 0, passes=passes, bias_en=bias_en, pct=pct,
+                           bias=bias_words(bias, m0, n_pos) if bias_en else None, n_bias=3))
+        for j in range(passes):
+            out.append(b.phase(rd=region, passes=passes, bias_en=bias_en, pct=rng.choice([100, 50, 15]),
+                               n_bias=2))
+            last = j == passes - 1
+            out.append(b.phase(wr=None if last else region, n_in=w, passes=passes, bias_en=bias_en,
+                               pct=rng.choice([100, 50, 15]), n_bias=2))
+    return out
 
 
 def bank_scenario(kind, rng):
@@ -157,6 +283,8 @@ def bank_scenario(kind, rng):
         out.append(b.phase(bypass=1, rd=(0, 10, 0, 1), n_in=10, pct=50))  # read run ignored
     out.append(b.phase(wr=(50, 3, 0, 1), rd=(50, 3, 0, 1), collide=True))  # illegal: must be seen
     out.append(b.phase(rd=(50, 3, 0, 1)))                           # the written words are there
+    if kind is PSUM:
+        out += counter_scenario(b, rng)
     for _ in range(25):
         length, rep = rng.randint(1, 12), rng.randint(1, 4)
         stride = rng.randint(0, 20)
@@ -169,12 +297,31 @@ def bank_scenario(kind, rng):
     return out
 
 
+def counter_scenario(b, rng):
+    """Pass counter mode: P = 1, 2, >= 3, with and without bias, 2+ tiles
+    each, a layer change (P changes), then a read that runs ahead of its bias run
+    on purpose (must be flagged)."""
+    out = []
+    for passes, bias_en in ((1, 1), (2, 1), (3, 1), (5, 1), (1, 0), (2, 0), (4, 0)):
+        out += tile_flow(b, rng, passes, bias_en, n_tiles=2 if passes != 3 else 3)
+    out += tile_flow(b, rng, 2, 1, n_tiles=2, m0=32, n_pos=24, base=0)   # 384 words: the whole bank
+    # bias run with a slow off-chip source and a fast read of the same region
+    region = (100, 40, 0, 1)
+    out.append(b.phase(wr=region, rd=region, passes=2, bias_en=1, pct=100, ipct=10, stale=True,
+                       bias=b.words(40)))
+    out.append(b.phase(wr=region, n_in=40, passes=2, bias_en=1, pct=100))   # finish the tile
+    out.append(b.phase(n_in=4, passes=2, bias_en=1, pct=100))            # last pass, off-chip
+    return out
+
+
 def _write_phase(f, ch, p):
     f.write(f"{ch:x} {p['bypass']:x} " + " ".join(f"{v:x}" for v in p["wr"]) + " "
             + " ".join(f"{v:x}" for v in p["rd"])
             + f" {p['wgo']:x} {p['rgo']:x} {p['pct']:x} {p['collide']:x}"
-            + f" {len(p['data']):x} {p['n_sent']:x} {len(p['rt']):x} {len(p['oc']):x}\n")
-    for key in ("data", "rt", "oc"):
+            + f" {p['passes']:x} {p['bias_en']:x} {p['stale']:x} {p['ipct']:x}"
+            + f" {len(p['data']):x} {p['n_sent']:x} {len(p['rt']):x} {len(p['oc']):x}"
+            + f" {len(p['bias']):x} {p['n_btaken']:x}\n")
+    for key in ("data", "rt", "oc", "bias"):
         if p[key]:
             f.write(" ".join(f"{v:x}" for v in p[key]) + "\n")
 
@@ -184,21 +331,34 @@ def _write_phase(f, ch, p):
 #   P <n channels in this phase>
 #   per channel: <ch> <bypass> <wr base len stride repeat> <rd base len stride repeat>
 #                <wr go> <rd go> <ready pct> <collision expected>
+#                <passes> <bias en> <stale read expected> <input enable pct>
 #                <n in words> <n taken> <n router words> <n off-chip words>
-#                <in words> <router words> <off-chip words>
+#                <n bias words> <n bias taken>
+#                <in words> <router words> <off-chip words> <bias words>
 #   E
 # Channels: bank TB 0. Cluster TB 0-2 iact, 3-6 psum, 7-9 weight.
 # -----------------------------------------------------------------------------
-def write_bank_vectors(kind, out_dir, seed):
+def write_bank_vectors(kind, out_dir, seed, drop_start=False):
+    """drop_start: also write a copy with one router write start missing and
+    the expectations unchanged; glb_tb must FAIL on it."""
     rng = random.Random(seed)
     phases = bank_scenario(kind, rng)
     path = Path(out_dir) / f"glb_bank_{kind['name']}_vectors.hex"
+    _dump(path, phases)
+    if drop_start:
+        bad = [dict(p) for p in phases]
+        k = next(i for i, p in enumerate(bad) if p["passes"] >= 2 and p["wgo"] and p["n_sent"])
+        bad[k]["wgo"] = 0
+        _dump(Path(out_dir) / f"glb_bank_{kind['name']}_missing_start_vectors.hex", bad)
+    return path, len(phases)
+
+
+def _dump(path, phases):
     with path.open("w") as f:
         for p in phases:
             f.write("P 1\n")
             _write_phase(f, 0, p)
         f.write("E\n")
-    return path, len(phases)
 
 
 def write_cluster_vectors(out_dir, seed):
@@ -338,10 +498,38 @@ if __name__ == "__main__":
     assert p["oc"] == p["data"] and p["rt"] == w["data"]            # last pass
     print("bank model: PASS (6/6)")
 
+    # 5. pass counter: bias stream order, P runs per tile, bias / zeros, held words
+    assert bias_words([1, 2, 3], 3, 2) == [1 | 2 << 20, 3, 1 | 2 << 20, 3]
+    assert bias_words([-1, 0], 2, 1) == [0xFFFFF]
+    b = Bank(PSUM, rng)
+    region = (0, 4, 0, 1)
+    for passes in (1, 2, 3):
+        for tile in range(2):
+            bias = b.words(4)
+            p = b.phase(wr=region, n_in=2, passes=passes, bias=bias, n_bias=0)
+            assert p["n_btaken"] == 4 and p["n_sent"] == 0            # router held during bias
+            prev = bias
+            for j in range(passes):
+                r = b.phase(rd=region, passes=passes)
+                assert r["rt"] == prev
+                last = j == passes - 1
+                w = b.phase(wr=None if last else region, n_in=4, passes=passes, n_bias=2)
+                assert w["n_btaken"] == 0 and w["n_sent"] == 4
+                assert (w["oc"] == w["data"]) == last and bool(w["oc"]) == last
+                prev = w["data"]
+    p = b.phase(wr=region, passes=2, bias_en=0, n_bias=3)
+    assert p["n_btaken"] == 0 and b.phase(rd=region, passes=2)["rt"] == [0] * 4
+    try:
+        b.phase(rd=region, passes=2)                               # pass 1 before its write run
+        raise SystemExit("FAIL (read ahead not caught)")
+    except AssertionError:
+        pass
+    print("pass counter: PASS (5/5)")
+
     out = Path(__file__).resolve().parent.parent / "build"
     out.mkdir(exist_ok=True)
     print("wrote %s: %d runs, %d addresses" % write_agen_vectors(out, 1))
     for i, kind in enumerate((IACT, PSUM)):
         print("wrote %s: %d cycles" % write_mem_vectors(kind, out, 2 + i))
-        print("wrote %s: %d phases" % write_bank_vectors(kind, out, 4 + i))
+        print("wrote %s: %d phases" % write_bank_vectors(kind, out, 4 + i, drop_start=kind is PSUM))
     print("wrote %s: %d phases" % write_cluster_vectors(out, 6))

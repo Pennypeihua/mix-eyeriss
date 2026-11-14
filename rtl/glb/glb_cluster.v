@@ -5,7 +5,10 @@
 // glb_cluster : one GLB cluster, Eyeriss v2 Table II, 12 KB:
 //   iact 3 × 1.5 kB   = 512 × 24b : off-chip -> bank -> iact router, or bypass
 //   psum 4 × 1.875 kB = 384 × 40b : psum router -> bank -> psum router; bypass
-//                                   sends router -> off-chip, 40b as is
+//                                   sends router -> off-chip, 40b as is.
+//                                   Pass counter (cfg_psum_passes >= 1): each
+//                                   tile starts with a bias run, off-chip ->
+//                                   bank (or zeros), see glb_bank.v
 //   weight: not stored (§II). 3 wires from off-chip to the weight routers (§III-C-2).
 //
 // All buses are flat, bank i at [i*W +: W]. cfg_* are static ports for now (the
@@ -21,6 +24,7 @@ module glb_cluster #(
     parameter STRIDE_W  = 9,
     parameter REPEAT_W  = 8,
     parameter RAM_STYLE = "block",
+    parameter PASS_W    = 4,
     parameter CFG_W     = ADDR_W + LEN_W + STRIDE_W + REPEAT_W
 ) (
     input  wire               clk,
@@ -58,6 +62,11 @@ module glb_cluster #(
     output wire [3:0]         oc_psum_enable,
     input  wire [3:0]         oc_psum_ready,
     output wire [159:0]       oc_psum_data,
+    input  wire [4*PASS_W-1:0] cfg_psum_passes,
+    input  wire [3:0]         cfg_psum_bias_en,
+    input  wire [3:0]         oc_psum_in_enable,     // bias, off-chip -> psum bank
+    output wire [3:0]         oc_psum_in_ready,
+    input  wire [159:0]       oc_psum_in_data,
 
     // weight pass-through
     input  wire [2:0]         oc_weight_enable,
@@ -72,7 +81,8 @@ module glb_cluster #(
     generate
         for (i = 0; i < 3; i = i + 1) begin : g_iact
             glb_bank #(.DEPTH(512), .WIDTH(24), .BYPASS_TO_RT(1), .ADDR_W(ADDR_W), .LEN_W(LEN_W),
-                       .STRIDE_W(STRIDE_W), .REPEAT_W(REPEAT_W), .RAM_STYLE(RAM_STYLE)) u_bank (
+                       .STRIDE_W(STRIDE_W), .REPEAT_W(REPEAT_W), .RAM_STYLE(RAM_STYLE),
+                       .PASS_W(PASS_W)) u_bank (
                 .clk(clk), .rst_n(rst_n), .cfg_bypass(cfg_iact_bypass[i]),
                 .cfg_wr(cfg_iact_wr[i*CFG_W +: CFG_W]), .cfg_wr_start(cfg_iact_wr_start[i]),
                 .cfg_rd(cfg_iact_rd[i*CFG_W +: CFG_W]), .cfg_rd_start(cfg_iact_rd_start[i]),
@@ -81,11 +91,14 @@ module glb_cluster #(
                 .in_data(oc_iact_data[i*24 +: 24]),
                 .rt_enable(rt_iact_enable[i]), .rt_ready(rt_iact_ready[i]),
                 .rt_data(rt_iact_data[i*24 +: 24]),
-                .oc_enable(), .oc_ready(1'b0), .oc_data());
+                .oc_enable(), .oc_ready(1'b0), .oc_data(),
+                .cfg_passes({PASS_W{1'b0}}), .cfg_bias_en(1'b0),
+                .bi_enable(1'b0), .bi_ready(), .bi_data(24'd0));
         end
         for (i = 0; i < 4; i = i + 1) begin : g_psum
             glb_bank #(.DEPTH(384), .WIDTH(40), .BYPASS_TO_RT(0), .ADDR_W(ADDR_W), .LEN_W(LEN_W),
-                       .STRIDE_W(STRIDE_W), .REPEAT_W(REPEAT_W), .RAM_STYLE(RAM_STYLE)) u_bank (
+                       .STRIDE_W(STRIDE_W), .REPEAT_W(REPEAT_W), .RAM_STYLE(RAM_STYLE),
+                       .PASS_W(PASS_W)) u_bank (
                 .clk(clk), .rst_n(rst_n), .cfg_bypass(cfg_psum_bypass[i]),
                 .cfg_wr(cfg_psum_wr[i*CFG_W +: CFG_W]), .cfg_wr_start(cfg_psum_wr_start[i]),
                 .cfg_rd(cfg_psum_rd[i*CFG_W +: CFG_W]), .cfg_rd_start(cfg_psum_rd_start[i]),
@@ -95,7 +108,10 @@ module glb_cluster #(
                 .rt_enable(rt_psum_out_enable[i]), .rt_ready(rt_psum_out_ready[i]),
                 .rt_data(rt_psum_out_data[i*40 +: 40]),
                 .oc_enable(oc_psum_enable[i]), .oc_ready(oc_psum_ready[i]),
-                .oc_data(oc_psum_data[i*40 +: 40]));
+                .oc_data(oc_psum_data[i*40 +: 40]),
+                .cfg_passes(cfg_psum_passes[i*PASS_W +: PASS_W]), .cfg_bias_en(cfg_psum_bias_en[i]),
+                .bi_enable(oc_psum_in_enable[i]), .bi_ready(oc_psum_in_ready[i]),
+                .bi_data(oc_psum_in_data[i*40 +: 40]));
         end
     endgenerate
 
