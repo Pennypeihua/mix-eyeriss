@@ -39,6 +39,7 @@ read_xdc -mode out_of_context [file join $root syn constraints pe_ooc.xdc]
 
 synth_design -top pe_top -part $part -mode out_of_context -flatten_hierarchy $flatten \
     -include_dirs [file join $root rtl include]
+source [file join $root syn vivado_scripts sim_check.tcl]
 
 report_utilization                -file [file join $out util.rpt]
 report_utilization -hierarchical  -file [file join $out util_hier.rpt]

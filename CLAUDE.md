@@ -89,8 +89,13 @@ NCKU 電機系大學部專題（senior project）。目標：
 - 已完成（Step 5，testbench 全 PASS）：mesh_top 在 2×1、1×2、8×2（只做模擬）上跑 Fig. 8 / Fig. 9 的各種模式。
 - 已完成（Step 6，testbench 全 PASS）：controller + scan chain 載入的 command（B42–B46），Step 4、5 全部 scenario
   改由 controller 跑、加上 T ≥ 2（依 M 切）。20b→8b 轉換、U12 和 workload 仍延後。
-- 未驗證：U7/U10 的 SPad 上限 assertion 包在 `ifndef SYNTHESIS` 裡，還沒用合成確認硬體不受影響。
-  下次合成 `pe_top` 時，確認 LUT 和 FF 仍是 2,237 和 1,169（`syn/reports/pe_top_xc7z020clg400-1/util.rpt`，加 assertion 之前）。
+- 已確認（2026-11-15，Vivado 2024.2，xc7z020clg400-1，OOC 合成）：U7/U10 的 SPad 上限 assertion（`ifndef SYNTHESIS`）
+  沒有進硬體：`pe_top`、`cluster_top` 的 netlist 裡 `sim_*` cell / net 都是 0（`syn/vivado_scripts/sim_check.tcl`），
+  合成 log 也沒有任何 `sim_`。`pe_top` 2,237 → 2,246 LUT、1,169 → 1,172 FF：weight 的 `pe_load` +10 LUT（c0904fc），
+  `pe_top` +1 FF（d6feadb `wght_done`）；`pe_psum` 原始碼只多了 `ifndef SYNTHESIS` 區塊，FF 卻 112 → 114，原因沒查（推測是合成浮動，
+  要確定就合成 c0904fc 對照）。
+- 單一 cluster（`cluster_top`，RAM_STYLE = block、LEN_HDR = 1、WGT_REQ = 1，OOC 合成）：LUT 29,301（55.1%）、FF 14,718（13.8%）、
+  BRAM 11.5 tile、DSP 0，放得進 z020；不含 controller 和上板的資料來源，只到合成。
 - 暫停（baseline 完成後才做）：多精度 MAC。`mult_2x2.v`（已完成）、`mult_16x16_dnc.v`（只有骨架）、
   `mult_int8.v`（legacy）先不動；`mac_top` 的乘法器維持 INT8 placeholder。
 
@@ -241,7 +246,8 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   test_golden.py            unittest：Fig. 16 CSC、SIMD 補零、conv、mapping 上限（python -m unittest test_golden）
 
 sim/Makefile                各 testbench 的 iverilog target
-syn/vivado_scripts/         synth_pe / synth_mac / synth_glb / synth_router_chain（U6：16 個 router 的組合路徑）
+syn/vivado_scripts/         synth_pe / synth_mac / synth_glb / synth_router_chain（U6：16 個 router 的組合路徑）/
+                            synth_cluster（一個 cluster_top）；sim_check.tcl：合成後列出 netlist 裡的 sim_*（預期 0）
 syn/bench/                  只給合成量測用的 wrapper（router_chain.v），不是設計的一部分
 syn/constraints/timing.xdc  clock constraint
 docs/plan.md                完整專題計畫（scope / phase / open questions / 參考文獻）
