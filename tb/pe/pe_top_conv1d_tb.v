@@ -45,6 +45,7 @@ module pe_top_conv1d_tb;
     logic                    psum_out_enable, psum_out_ready, psum_out_last;
     logic [LANES*PSUM_W-1:0] psum_out_data;
 
+    wire wght_done;                        // Step 6 weight status, unused here
     pe_top dut (.*);
 
     // ---------------------------------------------------------------- vectors

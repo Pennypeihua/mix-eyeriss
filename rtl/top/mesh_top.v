@@ -16,7 +16,11 @@
 // data. golden/mesh.py rejects configs that would rely on either.
 //
 // Every non-mesh port of cluster_top is brought out per cluster, cluster k at
-// [k*w +: w]. The TB is the controller (B32).
+// [k*w +: w]. The TB is the controller (B32), or rtl/top/eyeriss_top.v (Step 6).
+// weight_req / w_done: weight request and status per cluster (B45). LEN_HDR:
+// iact banks take a length beat (B44), WGT_REQ: the GLB weight wires open only
+// on weight_req (B45);
+// both 0 for the Step 5 TB.
 //
 // Reference: golden/mesh.py
 // -----------------------------------------------------------------------------
@@ -27,6 +31,8 @@ module mesh_top #(
     parameter RAM_STYLE = "block",
     parameter CFG_W     = 36,
     parameter PASS_W    = 4,
+    parameter LEN_HDR   = 0,
+    parameter WGT_REQ   = 0,
     parameter NC        = ROWS * COLS
 ) (
     input  wire                     clk,
@@ -79,7 +85,9 @@ module mesh_top #(
     input  wire [NC*48-1:0]         cfg_pe_n_seg,
     input  wire [NC*72-1:0]         cfg_pe_m0,
     input  wire [NC*24-1:0]         cfg_pe_mode,
-    input  wire [NC*12-1:0]         cfg_pe_iact_signed
+    input  wire [NC*12-1:0]         cfg_pe_iact_signed,
+    input  wire [NC-1:0]            weight_req,
+    output wire [NC-1:0]            w_done
 );
 
     // mesh ports of every cluster: iact port index p*3 + {0 N, 1 S, 2 H}
@@ -97,7 +105,8 @@ module mesh_top #(
                 localparam k  = r * COLS + c;
                 localparam up = (r - 1) * COLS + c, dn = (r + 1) * COLS + c, ot = r * COLS + (COLS - 1 - c);
 
-                cluster_top #(.RAM_STYLE(RAM_STYLE), .CFG_W(CFG_W), .PASS_W(PASS_W)) u_cl (
+                cluster_top #(.RAM_STYLE(RAM_STYLE), .CFG_W(CFG_W), .PASS_W(PASS_W), .LEN_HDR(LEN_HDR),
+                              .WGT_REQ(WGT_REQ)) u_cl (
                     .clk(clk), .rst_n(rst_n),
                     .cfg_iact_bypass(cfg_iact_bypass[k*3 +: 3]), .cfg_iact_wr(cfg_iact_wr[k*3*CFG_W +: 3*CFG_W]),
                     .cfg_iact_wr_start(cfg_iact_wr_start[k*3 +: 3]), .cfg_iact_rd(cfg_iact_rd[k*3*CFG_W +: 3*CFG_W]),
@@ -135,7 +144,8 @@ module mesh_top #(
                     .cfg_pe_wght_sparse(cfg_pe_wght_sparse[k*12 +: 12]), .cfg_pe_w_dcw(cfg_pe_w_dcw[k*84 +: 84]),
                     .cfg_pe_c0u(cfg_pe_c0u[k*60 +: 60]), .cfg_pe_c0s(cfg_pe_c0s[k*60 +: 60]),
                     .cfg_pe_n_seg(cfg_pe_n_seg[k*48 +: 48]), .cfg_pe_m0(cfg_pe_m0[k*72 +: 72]),
-                    .cfg_pe_mode(cfg_pe_mode[k*24 +: 24]), .cfg_pe_iact_signed(cfg_pe_iact_signed[k*12 +: 12]));
+                    .cfg_pe_mode(cfg_pe_mode[k*24 +: 24]), .cfg_pe_iact_signed(cfg_pe_iact_signed[k*12 +: 12]),
+                    .weight_req(weight_req[k]), .w_done(w_done[k]));
 
                 for (p = 0; p < 3; p = p + 1) begin : g_iact
                     localparam iN = k*9 + p*3, iS = k*9 + p*3 + 1, iH = k*9 + p*3 + 2;

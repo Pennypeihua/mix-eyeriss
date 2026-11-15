@@ -10,6 +10,12 @@
 //                                   tile starts with a bias run, off-chip ->
 //                                   bank (or zeros), see glb_bank.v
 //   weight: not stored (§II). 3 wires from off-chip to the weight routers (§III-C-2).
+//           WGT_REQ = 1 (Step 6 controller, B45): the wires only pass while
+//           weight_req is high (the controller asks off-chip for one pass at a
+//           time), like the iact / bias inputs that only take words during a
+//           write run (B19). WGT_REQ = 0: always open.
+//           Simulation only: sim_wgt_overrun flags off-chip weight words
+//           offered while weight_req is low (the DMA sent more than asked).
 //
 // All buses are flat, bank i at [i*W +: W]. cfg_* are static ports for now (the
 // 2134-bit layer command of §II is not published). See glb_bank.v.
@@ -26,6 +32,7 @@ module glb_cluster #(
     parameter RAM_STYLE = "block",
     parameter PASS_W    = 4,
     parameter LEN_HDR   = 0,          // iact banks: length beat in front of every write run (B44)
+    parameter WGT_REQ   = 0,          // weight wires gated by weight_req (B45)
     parameter CFG_W     = ADDR_W + LEN_W + STRIDE_W + REPEAT_W
 ) (
     input  wire               clk,
@@ -70,6 +77,7 @@ module glb_cluster #(
     input  wire [159:0]       oc_psum_in_data,
 
     // weight pass-through
+    input  wire               weight_req,     // WGT_REQ: weight wires open
     input  wire [2:0]         oc_weight_enable,
     output wire [2:0]         oc_weight_ready,
     input  wire [71:0]        oc_weight_data,
@@ -116,8 +124,12 @@ module glb_cluster #(
         end
     endgenerate
 
-    assign rt_weight_enable = oc_weight_enable;
-    assign oc_weight_ready  = rt_weight_ready;
+    wire w_open = WGT_REQ == 0 || weight_req;
+    assign rt_weight_enable = oc_weight_enable & {3{w_open}};
+    assign oc_weight_ready  = rt_weight_ready & {3{w_open}};
+`ifndef SYNTHESIS
+    wire sim_wgt_overrun = WGT_REQ != 0 && rst_n === 1'b1 && !w_open && |oc_weight_enable;
+`endif
     assign rt_weight_data   = oc_weight_data;
 
 endmodule

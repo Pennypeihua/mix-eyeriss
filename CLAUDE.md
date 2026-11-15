@@ -86,7 +86,9 @@ NCKU 電機系大學部專題（senior project）。目標：
 - 已完成（NoC，testbench 全 PASS）：三種 mesh router（`noc_mesh_iact` / `weight` / `psum`，§III-C、Table II），單顆 router，還沒接成 mesh
 - 已完成（GLB，testbench 全 PASS）：`glb_cluster`（Table II，一個 cluster 合成過）
 - 已完成（cluster，testbench 全 PASS）：`noc_local`、`cluster_top`，單一 cluster 由 TB 當 controller 跑整層 CONV
-- 已完成（Step 5，testbench 全 PASS）：mesh_top 在 2×1、1×2、8×2（只做模擬）上跑 Fig. 8 / Fig. 9 的各種模式。下一步 Step 6：controller / command。
+- 已完成（Step 5，testbench 全 PASS）：mesh_top 在 2×1、1×2、8×2（只做模擬）上跑 Fig. 8 / Fig. 9 的各種模式。
+- 已完成（Step 6，testbench 全 PASS）：controller + scan chain 載入的 command（B42–B46），Step 4、5 全部 scenario
+  改由 controller 跑、加上 T ≥ 2（依 M 切）。20b→8b 轉換、U12 和 workload 仍延後。
 - 未驗證：U7/U10 的 SPad 上限 assertion 包在 `ifndef SYNTHESIS` 裡，還沒用合成確認硬體不受影響。
   下次合成 `pe_top` 時，確認 LUT 和 FF 仍是 2,237 和 1,169（`syn/reports/pe_top_xc7z020clg400-1/util.rpt`，加 assertion 之前）。
 - 暫停（baseline 完成後才做）：多精度 MAC。`mult_2x2.v`（已完成）、`mult_16x16_dnc.v`（只有骨架）、
@@ -163,8 +165,10 @@ rtl/
     glb_agen.v              address generator：{base, len, stride, repeat}，欄位寬度是參數
     glb_bank.v              bank + 讀寫 agen + 靜態 bypass（iact: off-chip → router；psum: router → off-chip，40b 原樣）。
                             psum 趟數計數器（cfg_passes = P ≥ 1）：每個 tile 第 0 個寫入 run 寫 bias（off-chip）或 0，
-                            第 1..P−1 個寫 router 的 psum，之後 router → off-chip（最後一趟）
-    glb_cluster.v           GLB cluster，12 KB：iact 3×(512×24b)、psum 4×(384×40b)、3 條 weight 純接線（Table II）
+                            第 1..P−1 個寫 router 的 psum，之後 router → off-chip（最後一趟）。
+                            LEN_HDR = 1（iact，controller 用）：寫入 run 先收一拍長度，讀取用同一個長度（B44）
+    glb_cluster.v           GLB cluster，12 KB：iact 3×(512×24b)、psum 4×(384×40b)、3 條 weight 純接線（Table II）；
+                            WGT_REQ = 1：weight 線只在 weight_req 期間打開（B45）
   noc/
     noc_router.v            通用 router（Fig. 11，純組合）：N_SRC/N_DST/WIDTH + route table。
                             src ready = 所有 routed dst 的 AND；multicast 所有 dst 同一拍一起收；無 route 的 src 被擋住
@@ -176,11 +180,16 @@ rtl/
     dma_engine.v            DDR ↔ GLB 搬運（Phase 5）
   top/
     mesh_top.v              ROWS×COLS 個 cluster 接成 mesh（N/S/H，psum 只有北到南），邊界 ready 接 1（B35）
+    controller.v            Step 6 controller：scan chain 載入 command（整層 59b + 每個 cluster 37b，B42），
+                            固定順序 FSM：每個 tile bias run，每趟 weight（weight_req 向 off-chip 要一趟，B45）→ iact 寫入 → 計算；
+                            由鏈上角色（B43）推 psum mode / bias / 讀 psum / 輸出數，數每個 bank 的輸出
+    eyeriss_top.v           controller + mesh_top（LEN_HDR = 1、WGT_REQ = 1），off-chip 資料流由外面送
     accelerator_top.v       頂層整合
 
 tb/
   unit/                     單一 module 測試，檔名對應 rtl 的 module + _tb
-                            glb_tb.v：-DBANK_IACT / -DBANK_PSUM / -DCLUSTER，可加 -DRAM_LUT；遇到第一個錯誤就結束
+                            glb_tb.v：-DBANK_IACT / -DBANK_PSUM / -DCLUSTER，可加 -DRAM_LUT；遇到第一個錯誤就結束；
+                            -DBANK_IACT -DLEN_HDR：iact bank 的長度 beat（B44）
                             spad_limit_tb.v：五個 SPad 上限的模擬 assertion，各測剛好等於和超過 1（要加 -DSPAD_LIMIT_TEST）
                             noc_router_tb.v：-DIACT / -DWEIGHT / -DPSUM，逐拍窮舉 + 資料流 scoreboard（back-pressure）
                             noc_local_tb.v：-DIACT（3→12，隨機 listen / mask）/ -DWEIGHT（1→4）
@@ -192,12 +201,18 @@ tb/
                             cluster_conv_tb.v：TB 當 controller 跑整層 CONV（dense / sparse、P=2、bias、R=2），對 conv2d + bias
                             +vec= 換測資：build/cluster_conv_*_vectors.hex（bad_mask / bad_count / r2_bad_chain / deadlock 要 FAIL）；
                             +in_pct / +out_pct 控制 off-chip 速度；每層印 STATS（PE 的計算 / 輸出 / 等 iact 拍數）
-  top/                      系統級：完整 CONV layer + NoC 4 modes 驗證
   mesh/                     mesh_conv_tb.v：mesh_top（預設 2×1，-DROWS=1 -DCOLS=2 為 1×2）；
                             2×1：Fig. 8 四種模式 + 跨 cluster psum 鏈；1×2：8c / 8e 走 H、DW（weight H）、FC（weight unicast）；
                             8×2（-DROWS=8 -DCOLS=2）：Fig. 9a/9b/9c + 跨 4 個 cluster 的 R=11 psum 鏈，每個約 10–30 s；
                             build/mesh_2x1_bad_{mode,mask}、mesh_1x2_bad_wmode、mesh_8x2_bad_{bcast,chain} 要 FAIL；
                             +no_stats 關 PE 拍數統計，+timeout=N 改等待上限（8×2 的錯誤測資用 2000）
+                            （TB 當 controller 的舊版，留作對照；regression 的 8×2 只跑 tb/top 的 controller 版）
+  top/                      top_conv_tb.v：eyeriss_top（-DROWS -DCOLS，預設 1×1）。scan 進 command、pulse start，
+                            之後 TB 只當 off-chip：iact / bias 把整層資料流一路送，weight 是 DMA 模型（每次 weight_req 上升送一趟），
+                            controller 決定何時動。
+                            build/top_{1x1,2x1,1x2,8x2}_vectors.hex（1×1 = Step 4 三層 + T=2、T=3）；
+                            top_1x1_bad_{T,len}、top_2x1_bad_role、top_8x2_bad_{bcast,chain} 要 FAIL（+timeout=2000 / 5000）；
+                            top_{1x1,2x1}_noreset：層與層之間不 reset；+bad_scan_busy / +bad_no_scan / +bad_dma_overrun 要 FAIL
 
 golden/                     Python reference models，跟 rtl 的 module 一一對應
   mult_2x2.py               2×2 + INT8 分解參考
@@ -218,6 +233,8 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   mesh.py                   Fig. 8 對應表（B34）在 2×1 / 8×2 的 router 檢查；psum 不走水平（B38）；
                             2×1 的 8b/8c/8d/8e + 跨 cluster psum 鏈；1×2 的 8c/8e（H）、DW、FC；
                             8×2 的 Fig. 9a/9b/9c 和 R=11、U=4 的鏈（縱向 stride，B41）
+  command.py                Step 6：command 欄位 / 編碼、檢查（角色、P、W ≤ 384、M % T、m0 ≤ 32）、
+                            off-chip 資料流（iact 長度 beat）、T ≥ 2 的 tile（依 M 切），寫 top_conv_tb 測資
   noc_router.py             router 逐拍模型 + route table；檢查 8×2 mesh 上每顆 PE 剛好收到一次
   pe_mapping.py             PE 級 mapping：給定 M0/C0/S/U 產生 SPad 內容 + 期望 psum，檢查上限
                             （M0≤32、C0·S≤16、壓縮後 weight≤192 pair），寫 pe_conv1d / pe_top TB 格式

@@ -22,8 +22,9 @@
 | 5 | 2×1 垂直 mesh | 完成 | `8c34d03` |
 | 5 | 1×2 水平 mesh | 完成 | `68f2dd3` |
 | — | `.gitattributes`（LF） | 完成 | `0bf1b03` |
-| 5 | 8×2 mesh（只做模擬） | 完成 | 未 commit |
+| 5 | 8×2 mesh（只做模擬） | 完成 | `6d0a924` |
 | — | `noc_router` 的改名（使用者修改）和 TB 跟著改 | 完成 | `40f186b` |
+| 6 | controller 和 command 格式 | 完成 | 未 commit |
 
 更早（這個 session 之前）：單顆 PE 板上驗證，見最後一節。
 
@@ -173,7 +174,7 @@ RTL mutation（改壞 RTL，跑原本的測資）：
 
 **deadlock 檢查（U17）：** `golden/cluster.py` 的 `check_deadlock()`。它和 RTL 對 12 種送資料順序的判斷全部一致。過程中發現 B33 原本的說法（整列送會卡）是錯的，已更正。
 
-## Step 5：mesh（進行中）
+## Step 5：mesh
 
 2×1、1×2、8×2 都做完了；controller 和 command 格式在 Step 6。
 
@@ -241,23 +242,77 @@ RTL mutation（改壞 RTL，跑原本的測資）：
 | psum 鏈中間 cluster 的 mode 設錯（測資：鏈 0 第 2 個 cluster 改成送進自己的 GLB） | FAIL：那個 cluster 多出輸出 |
 | iact H 的 ready 不看鄰居、接 1（RTL） | 9a FAIL（`sim_error`）；9c PASS（跟 1×2 一樣，同步收資料時碰不到） |
 
+## Step 6：controller 和 command
+
+範圍（Step 6 決定 1）：top-level controller + command 格式，off-chip 資料流仍由 TB 送。欄位表和共用規則：[step6-command-fields.md](step6-command-fields.md)。決定記在 B42–B46。
+
+- **command（B42）：** 整層 59b + 每個 cluster 37b，scan chain 載入；1 個 cluster 96b、2×1 / 1×2 133b、8×2 651b。controller 閒置時就能載入（兩層之間不用 reset），shift + update 兩組暫存器，start 時才生效。
+- **controller（`rtl/top/controller.v`）：** 固定順序的 FSM，所有 cluster 同步。每個 tile 先做 bias run；每趟依序 weight（向 off-chip 要一趟）→ iact 寫入 → 計算；最後一趟等每個輸出 bank 送完 W 個 word。
+- **鏈上角色（B43）：** 硬體由角色推出 psum mode、bias run、讀 psum、輸出 word 數。
+- **iact 長度（B44）：** 資料流每趟每個 bank 前面一拍長度，iact bank 記下來給讀取用。
+- **weight 什麼時候送（B45，選 B-ii）：** controller 每趟拉起 `weight_req`，DMA 每次只送一趟；GLB 的 weight 線只在 `weight_req` 期間打開。PE 只多一個狀態位元（`wght_done`），cluster 內 AND。
+- **tile（B46）：** 依 M 切，每個 tile 重送 iact。
+
+**驗收：** `top_conv_tb`，TB 只當 off-chip（預設 in 75%、out 60% 隨機）：iact / bias 一路送，weight 是 DMA 模型（每次 `weight_req` 上升送一趟），controller 決定何時動。
+
+| mesh | scenario | 結果 |
+|---|---|---|
+| 1×1 | Step 4 的 dense、sparse、R=2（P = 2），T = 2 sparse P = 2（M = 16），T = 3 dense R = 2 P = 2（M = 24） | PASS，5 層、512 個輸出 word；off-chip 全速也 PASS |
+| 2×1 | 8b（P = 2）、8d + 跨 cluster 鏈、8c、8e | PASS |
+| 1×2 | 8c (H)、8e (H)、DW、FC | PASS |
+| 8×2 | 9c 346 拍、9a 291 拍、R=11 鏈 480 拍、9b 157 拍（TB 當 controller 的版本：344 / 281 / 492 / 164） | PASS，各 22 / 39 / 47 / 28 s |
+
+輸出跟 golden 逐 word 比對，golden 和 TB 當 controller 的舊版用的是同一份期望值，所以兩版結果 bit-exact 一致。T ≥ 2 的兩層，每個 tile 的 bias 不同，golden 先確認各 tile 合起來等於整層 conv2d。
+
+| Mutation | 結果 |
+|---|---|
+| 層與層之間不 reset、閒置時重新 scan（1×1 四層：dense → T=2 → R=2 → T=3；2×1 四層） | PASS（off-chip 全速也 PASS） |
+| controller 在跑時拉起 `scan_en` | FAIL：`sim_cmd_error` |
+| 沒 scan 就 start（command 是 X） | FAIL：`sim_cmd_error` |
+| DMA 第一次要求就送兩趟（`+bad_dma_overrun`） | FAIL：PE 在用到上一個封包前又收到一個（`sim_w_overwrite`） |
+| T 少 1（T = 2 的層寫成 1） | FAIL：done 時第二個 tile 的輸出沒出來 |
+| 角色設錯（8d 鏈的終點設成中間） | FAIL：done 時終點 cluster 沒有輸出 |
+| iact 長度 beat 少 1（T = 2 層第一趟 bank 0） | FAIL：`sim_len_error`（寫入 run 停在 frame 中間），不是逾時 |
+| 8×2 broadcast 時 (5,1) 的 plane 0 留在 unicast | FAIL |
+| 8×2 R=11 鏈的中間 cluster 設成終點 | FAIL |
+
+**B45 的兩種做法實測（同一份測資；off-chip 全速 `+in_pct=100 +out_pct=100`，隨機速度下兩版的亂數序列不同，不拿來比）：**
+
+| case | A：PE 擋 header | B-ii：每趟向 DMA 要 | 差 |
+|---|---|---|---|
+| 1×1 dense（P = 2） | 450 | 460 | +10 |
+| 1×1 sparse（P = 2） | 377 | 387 | +10 |
+| 1×1 R=2（P = 2） | 387 | 397 | +10 |
+| 1×1 T = 2（P = 2） | 760 | 780 | +20 |
+| 1×1 T = 3（P = 2） | 1,323 | 1,353 | +30 |
+| 8×2 9c | 272 | 277 | +5 |
+| 8×2 9a | 228 | 233 | +5 |
+| 8×2 R=11 鏈 | 388 | 393 | +5 |
+| 8×2 9b | 128 | 133 | +5 |
+
+B-ii 每趟固定多 5 拍：下一趟的 weight 要等 `weight_req` 上升才開始送，A 可以先把幾拍送進 PE 的 FIFO 和 local NoC。整體多 1.3–3.9%（1×1 五層合計 +2.4%）。預設隨機速度下：1×1 五層 3,734 → 3,853 拍、8×2 344 / 283 / 470 / 161 → 352 / 283 / 477 / 165。
+
+golden 另外擋下 11 種錯誤的 command：角色 7 種、M 不能被 T 整除、m0 > 32、W > 384、一顆 PE 一趟收到兩個 weight 封包。
+
+**新增的 FF（數 RTL 暫存器，沒合成）：** command 移位暫存器 651 + command 暫存器 651（8×2）；FSM + tile / 趟數計數器 16；每個 psum bank 的輸出計數 9b × 64 = 576；每個 iact bank 的長度暫存器 10b × 48 = 480、等長度 1b × 48；每顆 PE 1 個（`w_new`）× 192 = 192。
+
+**pe_load_tb 的 IACT 預設模式：** 這次修改之前的 commit（HEAD）跑同一個 TB 也一樣跑不完（第一個 case 就 `TIMEOUT, loaded never rose`，之後每個 case 都等到逾時），所以不是這次改出來的。原因：iact port 在 `ec3b85d` 改成 ring 之後，golden 只寫 weight 的測資（`pe_load.py` 的 `write_rtl_vectors` 只有 weight），iact 改由 `pe_load_ring_tb` 測；IACT 模式讀到的是 10/14 留下的舊格式檔案。處理：沒加 `-DWEIGHT` 時 TB 直接報 FAIL 並說明，regression 檢查它會拒絕（`pe_load_tb_no_WEIGHT`）。
+
 ---
 
 ## 還沒解決的項目
 
 | # | 問題 | 何時決定 |
 |---|---|---|
-| U15 | psum 鏈跨多個 cluster 時，bias 寫入端和每趟寫回端在不同 cluster | Step 5 |
-| U16 | routing beat 的成本：已量，iact NoC 不是瓶頸，設計不改 | Step 5 評估效能時 |
-| U17 | 送資料順序的 deadlock：已有檢查，Step 5 的 controller 要用 | Step 5 |
-| U5 | mesh 邊界 router 沒接東西的 dst 怎麼處理：ready 接 1，或 route table 不開 | mesh 整合時 |
-| U6 | router 之間要不要加 pipeline 暫存器 | Step 5 合成看 timing |
 | U12 | bias 的位寬和格式 | 等 workload |
+| U18 | 8e 在 8×2 上是否需要只送給一部分 cluster | 有 workload 需要時 |
+| U19 | 不同 cluster 要不同 mask；目前各 GLB 各存一份、各自 unicast（有重複的代價） | Step 8 跑 AlexNet CONV1 前 |
+
+已經決定、從這張表移走的：U5 → B35、U15 → B36、U17 → B37、U20 → B42；U6 目前不加 pipeline、U16 已量測，兩者都見 `baseline-deviations.md` 的現行寫法。
 
 ## 還沒驗證的項目
 
 - **SPad 上限檢查不影響硬體：** 這些檢查包在 `ifndef SYNTHESIS` 裡，還沒用合成確認。下次合成 `pe_top` 時，確認 LUT 和 FF 仍是 2,237 和 1,169。
-- **router 還沒接成 mesh。** 單一 cluster 已經整合並跑過整層 CONV，但 8×2 mesh 和跨 cluster 的資料流都還沒做。
 - **cluster 還沒合成。** 加了 bias 路徑、計數器、`noc_local` 之後都沒有重新合成。
 - **全規模的 BRAM 用量（88/140）是推估，** 不是實際合成結果。
 

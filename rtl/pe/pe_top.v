@@ -32,6 +32,14 @@
 // the SPads are not read: in IDLE (not in the cycle a window starts) and while
 // the psums are being sent out (OUT) -> the next window's iacts load during OUT.
 // Per-layer config must be stable from win start to win_done.
+// Weight status (Step 6, B45): wght_new = a weight packet has been committed
+// since this PE last started a window, so it is the packet of the coming pass
+// and not the one the PE already computed with. wght_done = wght_new && loaded.
+// Status only: when weights arrive is up to the controller (it asks off-chip
+// for one pass at a time and gates the GLB weight wires), the datapath does not
+// change. Simulation only: sim_w_overwrite flags a weight packet committed
+// while the previous one has not been used by any window yet (more than one
+// packet per pass, e.g. off-chip sent more than the controller asked for).
 //
 // Reference: golden/pe_control.py (write_pe_top_vectors), golden/conv.py
 // -----------------------------------------------------------------------------
@@ -74,7 +82,10 @@ module pe_top (
     output wire                        psum_out_enable,
     input  wire                        psum_out_ready,
     output wire [`SIMD*`PSUM_W-1:0]    psum_out_data,
-    output wire                        psum_out_last
+    output wire                        psum_out_last,
+
+    // weight status for the controller (B45)
+    output wire                        wght_done
 );
 
     // ---------------------------------------------------------------- SPads
@@ -128,6 +139,17 @@ module pe_top (
 
     assign win_ready = (state == S_IDLE) && pc_win_ready && i_fresh &&
                        (i_live >= cfg_n_seg) && w_loaded;
+
+    reg w_new;                          // weight packet committed since the last window start
+    always @(posedge clk) begin
+        if (!rst_n)          w_new <= 1'b0;
+        else if (w_pkt_done) w_new <= 1'b1;
+        else if (win_fire)   w_new <= 1'b0;
+    end
+    assign wght_done = w_new && w_loaded;
+`ifndef SYNTHESIS
+    wire sim_w_overwrite = rst_n === 1'b1 && w_pkt_done && w_new;
+`endif
 
     always @(posedge clk) begin
         if (!rst_n)          i_fresh <= 1'b0;

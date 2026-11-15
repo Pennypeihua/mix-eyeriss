@@ -19,6 +19,9 @@
 // Per-PE config is static per layer (Eyeriss v2 §II: the layer command holds
 // each PE's workload). PE rows above the chain length get no psum input.
 // win_enable of every PE is tied to 1: a PE runs a window whenever it can.
+// Weight status (Step 6, B45): w_done = AND of wght_done over the used PEs,
+// PE(i, j) used when i < chain length of column j. weight_req opens the GLB
+// weight wires when WGT_REQ = 1.
 //
 // Reference: golden/cluster.py
 // -----------------------------------------------------------------------------
@@ -28,7 +31,9 @@
 module cluster_top #(
     parameter RAM_STYLE = "block",
     parameter CFG_W     = 36,
-    parameter PASS_W    = 4
+    parameter PASS_W    = 4,
+    parameter LEN_HDR   = 0,            // iact banks take a length beat (B44)
+    parameter WGT_REQ   = 0             // GLB weight wires open only on weight_req (B45)
 ) (
     input  wire                 clk,
     input  wire                 rst_n,
@@ -104,7 +109,11 @@ module cluster_top #(
     input  wire [12*4-1:0]      cfg_pe_n_seg,
     input  wire [12*6-1:0]      cfg_pe_m0,
     input  wire [12*2-1:0]      cfg_pe_mode,
-    input  wire [11:0]          cfg_pe_iact_signed
+    input  wire [11:0]          cfg_pe_iact_signed,
+
+    // weight status for the controller (B45)
+    input  wire                 weight_req,
+    output wire                 w_done
 );
 
     localparam PW = `SIMD * `PSUM_W;            // 40b psum port
@@ -115,7 +124,8 @@ module cluster_top #(
     wire [3:0]   g_pin_en, g_pin_rdy, g_pout_en, g_pout_rdy;
     wire [159:0] g_pin_data, g_pout_data;
 
-    glb_cluster #(.RAM_STYLE(RAM_STYLE), .PASS_W(PASS_W)) u_glb (
+    glb_cluster #(.RAM_STYLE(RAM_STYLE), .PASS_W(PASS_W), .LEN_HDR(LEN_HDR), .WGT_REQ(WGT_REQ)) u_glb (
+        .weight_req(weight_req),
         .clk(clk), .rst_n(rst_n),
         .cfg_iact_bypass(cfg_iact_bypass), .cfg_iact_wr(cfg_iact_wr), .cfg_iact_wr_start(cfg_iact_wr_start),
         .cfg_iact_rd(cfg_iact_rd), .cfg_iact_rd_start(cfg_iact_rd_start),
@@ -212,6 +222,8 @@ module cluster_top #(
     // ------------------------------------------------------------------ PEs
     wire [11:0]      p_in_en, p_in_rdy, p_out_en, p_out_rdy;
     wire [12*PW-1:0] p_in_data, p_out_data;
+    wire [11:0]      pe_wdone, pe_used;
+    assign w_done = &(pe_wdone | ~pe_used);
 
     generate
         for (i = 0; i < 3; i = i + 1) begin : g_row
@@ -229,9 +241,11 @@ module cluster_top #(
                     .win_enable(1'b1), .win_ready(), .win_done(),
                     .psum_in_enable(p_in_en[p]), .psum_in_ready(p_in_rdy[p]), .psum_in_data(p_in_data[p*PW +: PW]),
                     .psum_out_enable(p_out_en[p]), .psum_out_ready(p_out_rdy[p]),
-                    .psum_out_data(p_out_data[p*PW +: PW]), .psum_out_last());
+                    .psum_out_data(p_out_data[p*PW +: PW]), .psum_out_last(),
+                    .wght_done(pe_wdone[p]));
 
                 wire [1:0] len = cfg_chain_len[j*2 +: 2];
+                assign pe_used[p] = len > i;
                 // psum in: bottom PE from the router, the others from the PE below
                 // while they are inside the chain
                 if (i == 0) begin : g_bot
