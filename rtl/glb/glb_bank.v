@@ -25,6 +25,18 @@
 // while P >= 1; P = 0 keeps the static bypass above. bi_ready = 1 only during a
 // bias run with cfg_bias_en = 1. The controller starts the next tile only after
 // the last pass has drained.
+// Length beat (iact, LEN_HDR = 1; Step 6, 2026-11-15, B44): the off-chip
+// stream carries its own length, like the routing beat of B29. A write start
+// waits for one length beat {zeros, len[LEN_W-1:0]} (in_ready = 1), then runs
+// the write agen with that len (base / stride / repeat from cfg_wr; its len
+// field is ignored). The len is kept and a later read start uses it (cfg_rd
+// len ignored), so every read reads what the last write run wrote. len = 0:
+// nothing is written or read. wr_busy is high from the start to the end of the
+// run, length beat included. LEN_HDR = 0 keeps the cfg len (Step 4 / 5 TBs).
+// Simulation only: sim_len_error flags a length beat with non-zero upper bits
+// or a len above DEPTH, and a write run whose words do not end on a frame
+// boundary (the iact stream is routing beats {[23:12] count, mask} + count
+// beats, B29), so a wrong length is caught at the bank that took it.
 // Simulation only: sim_stale flags a read of an address that write run r of
 // this tile has not written yet, r = the read run's index in the tile.
 //
@@ -41,6 +53,7 @@ module glb_bank #(
     parameter REPEAT_W     = 8,
     parameter RAM_STYLE    = "block",
     parameter PASS_W       = 4,          // provisional, like the agen widths (B24)
+    parameter LEN_HDR      = 0,          // iact: length beat in front of every write run
     parameter CFG_W        = ADDR_W + LEN_W + STRIDE_W + REPEAT_W
 ) (
     input  wire             clk,
@@ -88,6 +101,13 @@ module glb_bank #(
     wire bypass_rt = cfg_bypass && BYPASS_TO_RT != 0;
     wire wr_block  = !counter && cfg_bypass;
 
+    // length beat (LEN_HDR, iact only)
+    localparam HDR = LEN_HDR != 0 && BYPASS_TO_RT != 0;
+    reg               hdr_wait;              // write started, waiting for the length beat
+    reg  [LEN_W-1:0]  rec_len;               // len of the last write run, for the reads
+    wire              hdr_fire = HDR && hdr_wait && in_enable;
+    wire [LEN_W-1:0]  hdr_len  = in_data[LEN_W-1:0];
+
     wire src_bias = counter && run_bias;
     wire w_valid  = src_bias ? (cfg_bias_en ? bi_enable : 1'b1) : in_enable;
     wire we = w_valid && wr_active && !wr_block;
@@ -101,15 +121,15 @@ module glb_bank #(
     wire bypass_oc = counter ? tile_done && !wr_active && !wr_go : cfg_bypass && BYPASS_TO_RT == 0;
 
     glb_agen #(.ADDR_W(ADDR_W), .LEN_W(LEN_W), .STRIDE_W(STRIDE_W), .REPEAT_W(REPEAT_W)) u_wr_agen (
-        .clk(clk), .rst_n(rst_n), .start(cfg_wr_start && !wr_block),
-        .cfg_base(cfg_wr[ADDR_W-1:0]), .cfg_len(cfg_wr[ADDR_W +: LEN_W]),
+        .clk(clk), .rst_n(rst_n), .start(HDR ? hdr_fire : cfg_wr_start && !wr_block),
+        .cfg_base(cfg_wr[ADDR_W-1:0]), .cfg_len(HDR ? hdr_len : cfg_wr[ADDR_W +: LEN_W]),
         .cfg_stride(cfg_wr[ADDR_W+LEN_W +: STRIDE_W]),
         .cfg_repeat(cfg_wr[ADDR_W+LEN_W+STRIDE_W +: REPEAT_W]),
         .advance(we), .active(wr_active), .addr(waddr));
 
     glb_agen #(.ADDR_W(ADDR_W), .LEN_W(LEN_W), .STRIDE_W(STRIDE_W), .REPEAT_W(REPEAT_W)) u_rd_agen (
         .clk(clk), .rst_n(rst_n), .start(cfg_rd_start && !bypass_rt),
-        .cfg_base(cfg_rd[ADDR_W-1:0]), .cfg_len(cfg_rd[ADDR_W +: LEN_W]),
+        .cfg_base(cfg_rd[ADDR_W-1:0]), .cfg_len(HDR ? rec_len : cfg_rd[ADDR_W +: LEN_W]),
         .cfg_stride(cfg_rd[ADDR_W+LEN_W +: STRIDE_W]),
         .cfg_repeat(cfg_rd[ADDR_W+LEN_W+STRIDE_W +: REPEAT_W]),
         .advance(re), .active(rd_active), .addr(raddr));
@@ -117,6 +137,20 @@ module glb_bank #(
     glb_mem #(.DEPTH(DEPTH), .WIDTH(WIDTH), .ADDR_W(ADDR_W), .RAM_STYLE(RAM_STYLE)) u_mem (
         .clk(clk), .re(re), .raddr(raddr), .rdata(rdata),
         .we(we), .waddr(waddr), .wdata(wdata));
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            hdr_wait <= 1'b0;
+            rec_len  <= 0;
+        end else if (HDR) begin
+            if (hdr_fire) begin
+                hdr_wait <= 1'b0;
+                rec_len  <= hdr_len;
+            end else if (cfg_wr_start && !wr_block && !wr_active) begin
+                hdr_wait <= 1'b1;
+            end
+        end
+    end
 
     always @(posedge clk) begin
         if (!rst_n)        rd_valid <= 1'b0;
@@ -146,10 +180,10 @@ module glb_bank #(
         end
     end
 
-    assign wr_busy = wr_active;
+    assign wr_busy = wr_active || (HDR && hdr_wait);
     assign rd_busy = rd_active || rd_valid;
 
-    assign in_ready  = bypass_rt ? rt_ready : bypass_oc ? oc_ready : wr_active && !src_bias;
+    assign in_ready  = bypass_rt ? rt_ready : bypass_oc ? oc_ready : wr_active && !src_bias || HDR && hdr_wait;
     assign bi_ready  = wr_active && src_bias && cfg_bias_en;
     assign rt_enable = bypass_rt ? in_enable : rd_valid;
     assign rt_data   = bypass_rt ? in_data : rdata;
@@ -163,6 +197,16 @@ module glb_bank #(
     integer sim_tile_no = 0, sim_rd_runs = 0, sim_rd_run = 0;
     wire    rd_go = cfg_rd_start && !bypass_rt && !rd_active &&
                     cfg_rd[ADDR_W +: LEN_W] != 0 && cfg_rd[ADDR_W+LEN_W+STRIDE_W +: REPEAT_W] != 0;
+    integer sim_frame_left = 0;          // beats left in the current frame of the write run
+    reg     sim_frame_err = 1'b0;
+    always @(posedge clk) if (HDR) begin
+        sim_frame_err <= wr_active_d && !wr_active && sim_frame_left != 0;
+        if (hdr_fire)
+            sim_frame_left = 0;
+        else if (we)
+            sim_frame_left = sim_frame_left == 0 ? wdata[23:12] : sim_frame_left - 1;
+    end
+    wire    sim_len_error = hdr_fire && (in_data[WIDTH-1:LEN_W] != 0 || hdr_len > DEPTH) || sim_frame_err;
     wire    sim_stale = counter && re &&
                         (sim_tile[raddr] != sim_tile_no || sim_run[raddr] != sim_rd_run);
     initial for (int a = 0; a < DEPTH; a = a + 1) sim_tile[a] = -1;

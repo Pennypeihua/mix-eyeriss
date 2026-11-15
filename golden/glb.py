@@ -147,6 +147,54 @@ class Bank:
         return _ph(bypass=bypass, wr=wr_f, rd=rd_f, wgo=int(wr is not None), rgo=int(rd is not None),
                    pct=pct, collide=int(collide), data=data, n_sent=n_sent, rt=rt, oc=oc)
 
+    def frames(self, n):
+        """n iact words made of whole frames (routing beat {count, mask} +
+        count >= 1 beats, B29): glb_bank checks the frame boundary in LEN_HDR
+        mode. n = 1 cannot be framed."""
+        assert n != 1
+        out = []
+        while len(out) < n:
+            left = n - len(out)
+            k = self.rng.randint(1, min(left - 1, 20))
+            if left - 1 - k == 1:                         # never leave a single word
+                k += 1 if k < left - 1 else -1
+            out.append(k << 12 | self.rng.getrandbits(12))
+            out += self.words(k)
+        assert len(out) == n
+        return out
+
+    def len_phase(self, wr=None, rd=None, n=None, n_extra=0, pct=100):
+        """LEN_HDR = 1 (iact, B44): wr = (base, stride, repeat) and n = the length
+        the length beat carries; the stream is [n] + the words. rd = (base,
+        stride, repeat): the read uses the n of the last write run. Not both in
+        one phase (the read takes the length when it starts). The cfg len fields
+        get random values: the bank must ignore them."""
+        assert self.kind is IACT and not (wr and rd)
+        junk = self.rng.randint(0, 1023)
+        wr_f, rd_f = (0, junk, 0, 0), (0, junk, 0, 0)
+        data, n_sent, rt = [], 0, []
+        if wr:
+            base, stride, rep = wr
+            check_agen(self.depth, base, n, stride, rep)
+            wa = agen_addrs(base, n, stride, rep)
+            words = self.frames(len(wa))
+            data = [n] + words + self.words(n_extra)
+            n_sent = 1 + len(wa)
+            for a_, v in zip(wa, words):
+                self.mem[a_] = v
+            self.rec_len = n
+            wr_f = (base, junk, stride, rep)
+        elif n_extra:
+            data = self.words(n_extra)                  # no write started: held
+        if rd:
+            base, stride, rep = rd
+            ra = agen_addrs(base, self.rec_len, stride, rep)
+            assert all(a_ in self.mem for a_ in ra), "read of unwritten address"
+            rt = [self.mem[a_] for a_ in ra]
+            rd_f = (base, junk, stride, rep)
+        return _ph(wr=wr_f, rd=rd_f, wgo=int(wr is not None), rgo=int(rd is not None), pct=pct,
+                   data=data, n_sent=n_sent, rt=rt)
+
     def _counter_phase(self, wr, rd, n_in, pct, passes, bias_en, bias, n_bias, stale, ipct):
         assert self.kind is PSUM
         wr_f, rd_f = wr or (0, 0, 0, 0), rd or (0, 0, 0, 0)
@@ -294,6 +342,33 @@ def bank_scenario(kind, rng):
         wr = (base, length, stride, rep)
         out.append(b.phase(wr=wr, pct=pct))
         out.append(b.phase(rd=wr, pct=pct))
+    return out
+
+
+def len_hdr_scenario(rng):
+    """iact bank with LEN_HDR = 1: the length beat sets the write length, the
+    following read uses it."""
+    b = Bank(IACT, rng)
+    b.rec_len = 0
+    d = b.depth
+    out = [
+        b.len_phase(wr=(0, 0, 1), n=d),                     # the whole bank
+        b.len_phase(rd=(0, 0, 1)),
+        b.len_phase(wr=(5, 0, 1), n=7, n_extra=3),          # 3 words after the run are held
+        b.len_phase(rd=(5, 0, 1), pct=50),
+        b.len_phase(rd=(5, 0, 2), pct=15),                  # read again with repeat
+        b.len_phase(wr=(0, 0, 1), n=0, n_extra=2),          # length 0: nothing written
+        b.len_phase(rd=(0, 0, 1)),                          # and nothing read
+        b.len_phase(n_extra=4),                             # no write start: words held
+        b.len_phase(wr=(100, 8, 3), n=4, pct=50),           # stride / repeat still from cfg
+        b.len_phase(rd=(100, 8, 3), pct=50),
+    ]
+    for _ in range(25):
+        n, rep, stride = rng.randint(2, 72), rng.randint(1, 2), rng.randint(0, 80)
+        base = rng.randint(0, d - (rep - 1) * stride - n)
+        pct = rng.choice([100, 50, 15])
+        out.append(b.len_phase(wr=(base, stride, rep), n=n, pct=pct))
+        out.append(b.len_phase(rd=(base, stride, rep), pct=pct))
     return out
 
 
@@ -533,3 +608,6 @@ if __name__ == "__main__":
         print("wrote %s: %d cycles" % write_mem_vectors(kind, out, 2 + i))
         print("wrote %s: %d phases" % write_bank_vectors(kind, out, 4 + i, drop_start=kind is PSUM))
     print("wrote %s: %d phases" % write_cluster_vectors(out, 6))
+    ph = len_hdr_scenario(random.Random(7))
+    _dump(out / "glb_bank_iact_len_vectors.hex", ph)
+    print("wrote %s: %d phases" % (out / "glb_bank_iact_len_vectors.hex", len(ph)))

@@ -25,6 +25,7 @@ module glb_cluster #(
     parameter REPEAT_W  = 8,
     parameter RAM_STYLE = "block",
     parameter PASS_W    = 4,
+    parameter LEN_HDR   = 0,          // iact banks: length beat in front of every write run (B44)
     parameter CFG_W     = ADDR_W + LEN_W + STRIDE_W + REPEAT_W
 ) (
     input  wire               clk,
@@ -82,7 +83,7 @@ module glb_cluster #(
         for (i = 0; i < 3; i = i + 1) begin : g_iact
             glb_bank #(.DEPTH(512), .WIDTH(24), .BYPASS_TO_RT(1), .ADDR_W(ADDR_W), .LEN_W(LEN_W),
                        .STRIDE_W(STRIDE_W), .REPEAT_W(REPEAT_W), .RAM_STYLE(RAM_STYLE),
-                       .PASS_W(PASS_W)) u_bank (
+                       .PASS_W(PASS_W), .LEN_HDR(LEN_HDR)) u_bank (
                 .clk(clk), .rst_n(rst_n), .cfg_bypass(cfg_iact_bypass[i]),
                 .cfg_wr(cfg_iact_wr[i*CFG_W +: CFG_W]), .cfg_wr_start(cfg_iact_wr_start[i]),
                 .cfg_rd(cfg_iact_rd[i*CFG_W +: CFG_W]), .cfg_rd_start(cfg_iact_rd_start[i]),

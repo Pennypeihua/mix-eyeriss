@@ -20,6 +20,8 @@
 // The same-cycle check above cannot see a read that runs ahead of a slow write,
 // so this one is separate; phases marked "stale read expected" must trip it.
 //
+// -DLEN_HDR (with -DBANK_IACT): the iact bank takes a length beat in front of
+// every write run and reads with that length (B44); no bad length beat allowed.
 // Channels: bank TB 0. Cluster TB 0-2 iact, 3-6 psum, 7-9 weight.
 // The first error prints FAIL and ends the run.
 // Generate first:  python golden/glb.py
@@ -32,13 +34,21 @@
 `endif
 `ifdef BANK_IACT
   `define N_CH 1
-  `define VEC "build/glb_bank_iact_vectors.hex"
+  `ifdef LEN_HDR
+    `define VEC "build/glb_bank_iact_len_vectors.hex"
+    `define LEN_HDR_V 1
+  `else
+    `define VEC "build/glb_bank_iact_vectors.hex"
+  `endif
 `elsif BANK_PSUM
   `define N_CH 1
   `define VEC "build/glb_bank_psum_vectors.hex"
 `elsif CLUSTER
   `define N_CH 10
   `define VEC "build/glb_cluster_vectors.hex"
+`endif
+`ifndef LEN_HDR_V
+  `define LEN_HDR_V 0
 `endif
 
 module glb_tb;
@@ -143,7 +153,7 @@ module glb_tb;
     wire [BW-1:0] in_b = in_0[BW-1:0];
     wire [W-1:0]  bi_0 = bi_data[0];
     wire [BW-1:0] bi_b = bi_0[BW-1:0];
-    glb_bank #(.DEPTH(BD), .WIDTH(BW), .BYPASS_TO_RT(TO_RT), .RAM_STYLE(`STYLE)) dut (
+    glb_bank #(.DEPTH(BD), .WIDTH(BW), .BYPASS_TO_RT(TO_RT), .RAM_STYLE(`STYLE), .LEN_HDR(`LEN_HDR_V)) dut (
         .clk(clk), .rst_n(rst_n), .cfg_bypass(bypass[0]),
         .cfg_passes(passes[0]), .cfg_bias_en(bias_en[0]),
         .bi_enable(bi_enable[0]), .bi_ready(bi_ready[0]), .bi_data(bi_b),
@@ -261,6 +271,9 @@ module glb_tb;
             #1;
             n_checked = n_checked + 1;
             for (c = 0; c < N; c = c + 1) begin
+`ifdef LEN_HDR
+                if (dut.sim_len_error === 1'b1) fail($sformatf("phase %0d: bad length beat", n_phases));
+`endif
                 if (stale[c] === 1'b1) begin
                     if (!expect_stale[c]) fail($sformatf("phase %0d ch %0d: read ahead of the write run that feeds it", n_phases, c));
                     seen_stale[c] = seen_stale[c] + 1;
