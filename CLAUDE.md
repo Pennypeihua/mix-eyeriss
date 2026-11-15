@@ -96,6 +96,12 @@ NCKU 電機系大學部專題（senior project）。目標：
   要確定就合成 c0904fc 對照）。
 - 單一 cluster（`cluster_top`，RAM_STYLE = block、LEN_HDR = 1、WGT_REQ = 1，OOC 合成）：LUT 29,301（55.1%）、FF 14,718（13.8%）、
   BRAM 11.5 tile、DSP 0，放得進 z020；不含 controller 和上板的資料來源，只到合成。
+- 板上（2026-11-15，PYNQ-Z2，50 MHz，`syn/pe_board` + `pe_board_ila.xdc`，PE 在 d6feadb）：單顆 PE self-test
+  無 gap 25033 cycles、有 gap 29307 cycles、3619 筆 psum 全對，跟模擬一致；錯誤注入顯示 FAIL。
+  WNS +7.309 ns、WHS +0.022 ns（含 ILA）。ROM 測資（`pe_board_rom.v`）跟現在的 golden 重新產生的結果相同，沒改。
+- 待查：板上測試時，ILA 按下 ▶ 後、還沒按 BTN0，self-test 就自己重跑了一次。設計裡只有 BTN0 或 MMCM `locked`
+  掉下來會重跑（`pe_board_top.v`），還沒分辨是哪一個（125 MHz sysclk 來自 Ethernet PHY）。結果不受影響；
+  cluster 上板的頂層要把 `locked`、同步後的 BTN0、`rst_n` 加進 ILA。
 - 暫停（baseline 完成後才做）：多精度 MAC。`mult_2x2.v`（已完成）、`mult_16x16_dnc.v`（只有骨架）、
   `mult_int8.v`（legacy）先不動；`mac_top` 的乘法器維持 INT8 placeholder。
 
