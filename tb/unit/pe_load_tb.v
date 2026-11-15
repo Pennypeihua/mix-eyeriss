@@ -29,6 +29,17 @@ module pe_load_tb;
     logic clk = 1'b0, rst_n = 1'b0;
     always #5 clk = ~clk;
 
+`ifndef WEIGHT
+    // The iact port became a ring in ec3b85d (tested by pe_load_ring_tb); golden
+    // no longer writes iact vectors for this TB, and an old file would hang the
+    // run (every case times out). Refuse instead of running.
+    initial begin
+        $display("ERROR: pe_load_tb is weight only, compile with -DWEIGHT (iact: pe_load_ring_tb)");
+        $display("FAIL (1 errors)");
+        $finish;
+    end
+`endif
+
     logic                sparse_en, en, clear;
     logic                in_enable, in_ready;
     logic [23:0]         in_data;

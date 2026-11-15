@@ -145,19 +145,23 @@ module mesh_conv_tb;
     // ------------------------------------------------------------- U16 stats
     logic   measure = 1'b0, no_stats = 1'b0;
     integer st_c [0:NC*12-1], st_o [0:NC*12-1], st_w [0:NC*12-1], st_x [0:NC*12-1], st_cycles = 0;
+    integer st_w0 [0:NC*12-1];            // iact wait before the PE's first window of the pass (start-up)
+    logic [NC*12-1:0] st_started = '0;
     generate
         for (gk = 0; gk < NC; gk = gk + 1) begin : g_st
             for (g = 0; g < 12; g = g + 1) begin : g_pe
                 always @(posedge clk) if (measure && !no_stats) begin
                     case (dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.state)
-                        2'd1, 2'd2: st_c[gk*12 + g] = st_c[gk*12 + g] + 1;
+                        2'd1, 2'd2: begin st_c[gk*12 + g] = st_c[gk*12 + g] + 1; st_started[gk*12 + g] = 1'b1; end
                         2'd3:       st_o[gk*12 + g] = st_o[gk*12 + g] + 1;
                         default:
                             if (!(dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.i_fresh &&
                                   dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.i_live >=
                                   dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.cfg_n_seg))
+                            begin
                                 st_w[gk*12 + g] = st_w[gk*12 + g] + 1;
-                            else
+                                if (!st_started[gk*12 + g]) st_w0[gk*12 + g] = st_w0[gk*12 + g] + 1;
+                            end else
                                 st_x[gk*12 + g] = st_x[gk*12 + g] + 1;
                     endcase
                 end
@@ -167,21 +171,22 @@ module mesh_conv_tb;
     always @(posedge clk) if (measure && !no_stats) st_cycles = st_cycles + 1;
 
     task automatic stats_clear();
-        for (int p = 0; p < NC*12; p = p + 1) begin st_c[p] = 0; st_o[p] = 0; st_w[p] = 0; st_x[p] = 0; end
+        for (int p = 0; p < NC*12; p = p + 1) begin st_c[p] = 0; st_o[p] = 0; st_w[p] = 0; st_x[p] = 0; st_w0[p] = 0; end
         st_cycles = 0;
     endtask
 
     task automatic stats_print();
-        integer k, p, c = 0, o = 0, w = 0, x = 0, n = 0;
+        integer k, p, c = 0, o = 0, w = 0, x = 0, n = 0, w0 = 0;
         if (!no_stats) begin
         for (k = 0; k < NC; k = k + 1)
             for (p = 0; p < 4 * used_rows[k]; p = p + 1) begin
                 c = c + st_c[k*12 + p];  o = o + st_o[k*12 + p];  w = w + st_w[k*12 + p];  x = x + st_x[k*12 + p];
+                w0 = w0 + st_w0[k*12 + p];
                 n = n + 1;
             end
         if (n == 0) n = 1;
-        $display("STATS layer %0d: %0d measured cycles, %0d used PEs, mean compute %0d, output %0d, iact wait %0d, other %0d",
-                 n_layers, st_cycles, n, c / n, o / n, w / n, x / n);
+        $display("STATS layer %0d: %0d measured cycles, %0d used PEs, mean compute %0d, output %0d, iact wait %0d (%0d before the first window), other %0d",
+                 n_layers, st_cycles, n, c / n, o / n, w / n, w0 / n, x / n);
         end
     endtask
 
@@ -359,6 +364,7 @@ module mesh_conv_tb;
                 if (psum_wr[k] && q != P - 1) psum_wr_start[k*4 +: 4] = 4'hf;
             end
             iact_rd_start = {NC*3{1'b1}};
+            st_started = '0;
             measure = 1'b1;
             run(3'b000, q == P - 1 ? 5 : 4);
             measure = 1'b0;
