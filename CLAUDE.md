@@ -99,9 +99,15 @@ NCKU 電機系大學部專題（senior project）。目標：
 - 板上（2026-11-15，PYNQ-Z2，50 MHz，`syn/pe_board` + `pe_board_ila.xdc`，PE 在 d6feadb）：單顆 PE self-test
   無 gap 25033 cycles、有 gap 29307 cycles、3619 筆 psum 全對，跟模擬一致；錯誤注入顯示 FAIL。
   WNS +7.309 ns、WHS +0.022 ns（含 ILA）。ROM 測資（`pe_board_rom.v`）跟現在的 golden 重新產生的結果相同，沒改。
-- 待查：板上測試時，ILA 按下 ▶ 後、還沒按 BTN0，self-test 就自己重跑了一次。設計裡只有 BTN0 或 MMCM `locked`
-  掉下來會重跑（`pe_board_top.v`），還沒分辨是哪一個（125 MHz sysclk 來自 Ethernet PHY）。結果不受影響；
-  cluster 上板的頂層要把 `locked`、同步後的 BTN0、`rst_n` 加進 ILA。
+- 板上（2026-11-16，PYNQ-Z2，50 MHz，`syn/top_board` + `top_board_ila.xdc`，RTL 在 f39829c）：`eyeriss_top` 1×1
+  （controller + 一個 cluster）跑 `top_1x1` 的 5 層（Step 4 三層 + T=2、T=3），512 筆輸出全對；
+  無 gap 3902 cycles、有 gap 4265 cycles，跟 `top_board_selftest_tb` 模擬一致；錯誤注入顯示 FAIL。
+  WNS +1.079 ns（最慢路徑經過 self-test 自己的狀態機，不是 eyeriss_top 的 fmax）；LUT 30,271、FF 17,917、BRAM 13.5（含 ILA）。
+  板上測試檔：`golden/top_board_rom.py` → `rtl/board/top_board_rom.v`，`top_board_selftest.v`、`top_board_top.v`，
+  `tb/board/top_board_selftest_tb.v`（PASS 3/3）。
+- 板上自己重跑的原因（2026-11-16 用 ILA 抓到）：沒碰板子時，`lock_ok`（MMCM locked）先掉到 0，兩拍後 `rst_n` 掉，
+  `btn_sync` 一直是 0 → 是 MMCM 失鎖，不是按鈕。125 MHz sysclk（H16）來自 Ethernet PHY；還沒試插網路線或改用 PS 的 clock。
+  每次重跑都是完整的 self-test，板上結果不受影響，但長時間的測試要先處理。
 - 暫停（baseline 完成後才做）：多精度 MAC。`mult_2x2.v`（已完成）、`mult_16x16_dnc.v`（只有骨架）、
   `mult_int8.v`（legacy）先不動；`mac_top` 的乘法器維持 INT8 placeholder。
 
