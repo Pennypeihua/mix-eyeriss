@@ -1,13 +1,15 @@
 # CLAUDE.md — 邱瀝毅專題 / Reconfigurable Multi-Precision PE
 
-這個檔案是 Claude Code 每次 session 的常駐 context。修改前請先看 `docs/plan.md`。
+這個檔案是 Claude Code 每次 session 的常駐 context。修改前請先看 `docs/plan-v0.5.md`。
 
 ---
 
 ## 0. Eyeriss v2 baseline 工作規則（之後每個任務都要遵守）
 
-1. **目標**：先完成 Eyeriss v2 INT8 baseline，規模為 192 PE、8×2 cluster，每個 cluster 有 3×4 PE。
-   多精度（INT2/4/8、FP16）等 baseline 完成後才做，**現在不要改 `mac_top` 的乘法器**。
+1. **目標**：2026-11-16 起，Eyeriss v2 INT8 baseline（192 PE、8×2 cluster，每個 cluster 有 3×4 PE）暫停，開始做多精度 MAC。
+   baseline 剩下的項目（20b→8b 轉換、U12、workload、板上 MMCM 失鎖）延後到多精度 MAC 之後。
+   這一輪先做 INT8 mode 的 signed `mult_16x16_dnc`，並換掉 `mac_top` 的 INT8 placeholder；
+   INT4 / INT2（卡 Q6、Q8）、FP16 不在這一輪。
 2. **依據**：Eyeriss v2（Chen et al., JETCAS 2019, arXiv:1807.07928）。
    凡是規格數字，都要註明出自論文哪一節或哪個表。
 3. **不准猜**：論文沒寫的設計細節（例如 command 格式、GLB word width、20b→8b 轉換方法），
@@ -108,10 +110,11 @@ NCKU 電機系大學部專題（senior project）。目標：
 - 板上自己重跑的原因（2026-11-16 用 ILA 抓到）：沒碰板子時，`lock_ok`（MMCM locked）先掉到 0，兩拍後 `rst_n` 掉，
   `btn_sync` 一直是 0 → 是 MMCM 失鎖，不是按鈕。125 MHz sysclk（H16）來自 Ethernet PHY；還沒試插網路線或改用 PS 的 clock。
   每次重跑都是完整的 self-test，板上結果不受影響，但長時間的測試要先處理。
-- 暫停（baseline 完成後才做）：多精度 MAC。`mult_2x2.v`（已完成）、`mult_16x16_dnc.v`（只有骨架）、
-  `mult_int8.v`（legacy）先不動；`mac_top` 的乘法器維持 INT8 placeholder。
+- 進行中（2026-11-16 起）：多精度 MAC。`mult_2x2.v` 已完成；`mult_16x16_dnc.v` 是 unsigned v1；
+  `mult_int8.v` 是 legacy，不動；`mac_top` 目前還是 INT8 placeholder，之後會換成 signed `mult_16x16_dnc`。
+- baseline 延後項目（多精度 MAC 之後再做）：20b→8b 轉換、U12、workload、板上 MMCM 失鎖。
 
-完整 phase 表在 `docs/plan.md` §4。
+完整 phase 表在 `docs/plan-v0.5.md` §4。
 
 ---
 
@@ -314,6 +317,8 @@ cd golden && python <module>.py
 
 | # | 問題 | 影響 |
 |---|---|---|
+| ~~Q2-a~~ | ~~signed 做在 datapath 內還是外面包一層？~~ **已定：datapath 內**（2026-11-16），`mult_2x2` 加 `a_signed` / `b_signed` 兩根腳（`docs/plan-v0.5.md` §3.3） | `mult_2x2.v`、`mult_16x16_dnc.v` |
+| ~~Q2-b~~ | ~~weight 是否恆為 signed？~~ **已定：weight 固定 signed；iact 可設定 signed / unsigned**（2026-11-16，Eyeriss v2 §II） | `mac_top.v`、`mult_16x16_dnc.v` |
 | ~~Q2-c~~ | ~~FP16 accumulator 用 FP16 還是 FP32？~~ **已定：FP16**（2026-10-13）。INT 也定為 20b。psum 16b/20b 都放得進 spad 20b | psum spad 寬度、`mac_top.v` |
 | Q3 | Precision switching 是 static per-layer 還是 dynamic per-cycle？ | PE control 複雜度、spad 寬度 |
 | Q4 | Scope fallback trigger（做不完時砍哪個） | 排程 |
