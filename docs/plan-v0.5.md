@@ -234,7 +234,7 @@ shift 序列 `2,2,4,4,8,8` = Devic Fig. 3 的 `2,2,4,4,8,8,16,16` 砍掉最後�
 
 **推論**：
 - (a) signed 不是可選項，是 baseline 的一部分
-- (b) signedness 是 runtime configurable 且**只在 iact 那一邊**；paper 單獨點名 iact，言下之意 weight 固定 signed —— **此為推論，paper 未明寫，待 Q2-b 裁定**
+- (b) signedness 是 runtime configurable 且**只在 iact 那一邊**；paper 單獨點名 iact，言下之意 weight 固定 signed —— **paper 未明寫；本專題決定 weight 固定 signed（Q2-b，2026-11-16）**
 - (c) 20-bit psum 是二補數累加 → multiplier 輸出必須是二補數，**不能用 sign-magnitude**（否則每 cycle 在 critical path 上轉一次）→ signed 做在 datapath 內
 
 **v1 策略：先寫 unsigned，不會返工。**
@@ -248,7 +248,7 @@ shift 序列 `2,2,4,4,8,8` = Devic Fig. 3 的 `2,2,4,4,8,8,16,16` 砍掉最後�
 
 > 架構定位：此做法 = **signed leaf cell**，與 BitFusion (ISCA 2018) 的 BitBrick 同路線（BitBrick 用 6-bit / 3×3，本專題 5-bit 更緊，代價是要用直接真值表而非通用乘法器）。另兩條路（unsigned + end correction、sign-magnitude）的修正成本隨 lane 數上升，而本專題最低精度有 8 lane，故不採。
 
-> ⚠️ **待確認（Q2-b / Q6 延伸）**：
+> ⚠️ **待確認（Q6 延伸）**：
 > - 哪些 sign 組合要支援？（s×s / s×u / u×s / u×u —— **u×u 為 FP16 mantissa 必需**）
 > - 是否每一層都要 +1 寬度，還是只有餵 FP16 mantissa path 的部分需要
 > - multi-lane 輸出如何抽取（獨立 tree node vs 共用寬字的 bit-field slicing）—— 後者有 lane 間 borrow 傳播風險
@@ -374,10 +374,10 @@ Devic 2021 與 Eyeriss v2 數字來自 ASIC (65nm)，本專題是 FPGA。對比�
 
 ### Q2: signed 處理（v0.5 大幅改寫）
 **Q2-a**：signed 做在 datapath 內還是外面包一層？
-→ 本專題建議：**datapath 內**，`a_signed` / `b_signed` 兩根獨立腳。根據 Eyeriss v2 的 20-bit 二補數 psum（Section 3.3）。
+→ 已定 2026-11-16：**datapath 內**，`a_signed` / `b_signed` 兩根獨立腳。根據 Eyeriss v2 §II 的 20-bit psum，及本文 §3.3 (c) 的推論（二補數是推論，paper 未寫）。
 
 **Q2-b**：weight 是否恆為 signed？
-→ paper 只點名 iact 可設定 signed/unsigned，未提 weight。本專題解讀為 weight 固定 signed，但此為推論，請裁定。
+→ paper 只點名 iact 可設定 signed/unsigned，未提 weight。本專題解讀為 weight 固定 signed，但此為推論，已定 2026-11-16：weight 固定 signed（本專題決定）。
 
 **Q2-c（原 Q2）**：FP16 accumulator 用 FP16 還是 FP32？
 → 卡 `PSUM_W`、`spad_psum.v`、psum NoC port 寬度、output 格式。

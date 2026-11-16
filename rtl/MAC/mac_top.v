@@ -16,10 +16,10 @@
 // (pe_psum.v, precision-independent).
 //
 // Implemented: MODE_INT8, 2 lanes, lane l = bits [8l+7:8l]; iact lane signed
-// or unsigned (Eyeriss v2 §II), weight lane signed (Q2-b, not settled); 20b
-// two's-complement add (Eyeriss v2 Fig. 17).
+// or unsigned (Eyeriss v2 §II), weight lane always signed (Q2-b, settled
+// 2026-11-16); 20b two's-complement add (Eyeriss v2 Fig. 17).
 // INT8 MULTIPLIER = PLACEHOLDER (behavioural *). To be replaced by
-// mult_16x16_dnc once its signed version exists (Q2-a / Q2-b); INT4 / INT2
+// mult_16x16_dnc once its signed version is done; INT4 / INT2
 // wait for Q6 / Q8, FP16 (fp16_mult_top + FP16 add, Q2-c) after that.
 //
 // Reference: golden/mac_top.py

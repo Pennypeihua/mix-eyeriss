@@ -317,15 +317,16 @@ cd golden && python <module>.py
 
 | # | 問題 | 影響 |
 |---|---|---|
-| ~~Q2-a~~ | ~~signed 做在 datapath 內還是外面包一層？~~ **已定：datapath 內**（2026-11-16），`mult_2x2` 加 `a_signed` / `b_signed` 兩根腳（`docs/plan-v0.5.md` §3.3） | `mult_2x2.v`、`mult_16x16_dnc.v` |
-| ~~Q2-b~~ | ~~weight 是否恆為 signed？~~ **已定：weight 固定 signed；iact 可設定 signed / unsigned**（2026-11-16，Eyeriss v2 §II） | `mac_top.v`、`mult_16x16_dnc.v` |
+| ~~Q2-a~~ | ~~signed 做在 datapath 內還是外面包一層？~~ **已定 2026-11-16：signed 做在 datapath 內**，`mult_2x2` 加 `a_signed` / `b_signed`。依據：Eyeriss v2 §II 只寫「psum 以 20-bit 累加」，沒寫二補數；「20b 二補數 → signed 做在 datapath 內」是本專題推論（`docs/plan-v0.5.md` §3.3 (c)） | `mult_2x2.v`、`mult_16x16_dnc.v` |
+| ~~Q2-b~~ | ~~weight 是否恆為 signed？~~ **已定 2026-11-16：iact 可設 signed / unsigned**（Eyeriss v2 §II 原文）；**weight 固定 signed 是本專題決定**，paper 沒寫 weight 的 signedness | `mac_top.v`、`mult_16x16_dnc.v` |
 | ~~Q2-c~~ | ~~FP16 accumulator 用 FP16 還是 FP32？~~ **已定：FP16**（2026-10-13）。INT 也定為 20b。psum 16b/20b 都放得進 spad 20b | psum spad 寬度、`mac_top.v` |
 | Q3 | Precision switching 是 static per-layer 還是 dynamic per-cycle？ | PE control 複雜度、spad 寬度 |
 | Q4 | Scope fallback trigger（做不完時砍哪個） | 排程 |
 | Q5 | CSC 的 count field 在多精度下怎麼定義？ | `csc_decode.v`、spad 格式 |
 | Q6 | 各精度的 SIMD 寬度（INT8=2、INT4=4、INT2=8）教授是否認可？ | `mult_16x16_dnc.v` 的輸出組裝結構 |
 | Q7 | 要不要支援 asymmetric（INT4×INT8 之類）？ | MAC mode 數量 |
-| — | 192 PE 全規模用哪塊板子（評估用 part 是 `xc7z020clg400-1`，待教授決定） | Vivado 全規模設定 |
+| Q8 | psum spad 撐不撐得住 SIMD-8？INT2 的 8 lane 全接，還是在 PE 層限制併發 lane 數（出處：`docs/plan-v0.5.md` §6 Q8；Eyeriss v2 Fig. 18 psum SPad 佔 PE 面積 33.6%） | `spad_psum.v` port 數、`pe_psum.v` |
+| Q9 | 192 PE 全規模用哪塊板子（評估用 part 是 `xc7z020clg400-1`，待教授決定） | Vivado 全規模設定 |
 
 **Q6 特別重要**：還沒答覆前不要實作 INT4 / INT2 的 SIMD 輸出邏輯。
 如果是 1×（非 SIMD），那兩個 mode 跟 INT8 一樣簡單；
