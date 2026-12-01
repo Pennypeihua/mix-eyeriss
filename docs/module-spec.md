@@ -80,8 +80,8 @@
 
 | Stage | 做什麼 | 牽涉的檔案 |
 |---|---|---|
-| 1–2 | 從 iact addr spad / iact data spad 抓出非零 iact | `spad_iact_addr`, `spad_iact_data`, `csc_decode` |
-| 3–5 | 用 weight addr spad 定位、從 weight data spad 讀出對應的 weight column | `spad_weight_addr`, `spad_weight_data`, `csc_decode` |
+| 1–2 | 從 iact addr spad / iact data spad 抓出非零 iact | `spad_iact_addr`, `spad_iact_data`, `pe_control`（iact CSC column read） |
+| 3–5 | 用 weight addr spad 定位、從 weight data spad 讀出對應的 weight column | `spad_weight_addr`, `spad_weight_data`, `pe_control`（weight CSC column read） |
 | 6–7 | MAC + psum 更新 | `pe_psum`（psum 讀寫、forwarding）、`mac_top`（乘法 + 加法）、`spad_psum` |
 
 > **read dependency 全部發生在 stage 1–5**（addr 先於 data、iact 先於 weight）。→ stage 1–5 的開發不依賴 MAC 定案。
@@ -90,16 +90,16 @@
 
 | 檔案 | 深度×寬度 (Eyeriss v2) | 儲存型態 | 功能 | 上游 | 下游 |
 |---|---|---|---|---|---|
-| `spad_iact_addr.v` 🟢 | 9 × 4b | Register | CSC 的 address vector（指出每個 column 的起點） | iact local NoC | `csc_decode` |
-| `spad_iact_data.v` 🟢 | 16 × 12b | Register | CSC 的 data(8b) + count(4b) | iact local NoC | `csc_decode` → `precision_packer` |
-| `spad_weight_addr.v` 🟢 | 16 × 7b | Register | weight 的 CSC address vector | weight router（**不經 GLB**）| `csc_decode` |
-| `spad_weight_data.v` 🟢 | 96 × 24b | **SRAM** | weight data + count；24b = 2 weights/word × SIMD-2 | weight router | `csc_decode` → `precision_packer` |
+| `spad_iact_addr.v` 🟢 | 9 × 4b | Register | CSC 的 address vector（指出每個 column 的起點） | iact local NoC | `pe_control` |
+| `spad_iact_data.v` 🟢 | 16 × 12b | Register | CSC 的 data(8b) + count(4b) | iact local NoC | `pe_control` → `precision_packer` |
+| `spad_weight_addr.v` 🟢 | 16 × 7b | Register | weight 的 CSC address vector | weight router（**不經 GLB**）| `pe_control` |
+| `spad_weight_data.v` 🟢 | 96 × 24b | **SRAM** | weight data + count；24b = 2 weights/word × SIMD-2 | weight router | `pe_control` → `precision_packer` |
 | `spad_psum.v` 🟢 | 32 × 20b (v2) | Register | partial sum 累加暫存（每個 window 從 0 開始） | `pe_psum` 寫回（值由 `mac_top` 算） | `pe_psum` 讀；輸出時加上下面 PE 傳來的 psum 再送出 |
 
 > 🟡 本專題改動：iact/weight data spad 寬度升到 16b 以容 FP16 + packed INT4/INT2。`spad_psum` 維持 20b（2026-10-13 定：INT 20b、FP16 16b 都放得下）。
 > ⚠️ **Q8 的所在**：psum spad 佔 PE 面積 33.6%（Fig. 18）。SIMD-8 時它的 port 數是真實成本。
 
-### `csc_decode.v` 🟢
+### CSC column read（原 `csc_decode.v`，2026-12-01 併入 `pe_control.v`）🟢
 | | |
 |---|---|
 | 功能 | 讀 addr vector + data vector，還原出「這個 column 有哪幾個非零、各自的 row index 與值」，並做 zero-skip（跳過全零）。含「整行全零時 address 重複上一個值」的 corner case |
@@ -112,7 +112,7 @@
 | | |
 |---|---|
 | 功能 | spad entry ↔ MAC operand 之間的 bit slicing：INT8 一個 entry 拆 2 個、INT4 拆 4 個、INT2 拆 8 個、FP16 不拆 |
-| 上游 | `csc_decode` 給 raw spad word；`pe_control` 給 `mode` |
+| 上游 | `pe_control` 的 CSC column read 給 raw spad word 和 `mode` |
 | 下游 | `mac_top` 的 `a` / `b` operand bus |
 | Eyeriss v2 對應 | **無**。v2 單一精度，不需要 |
 | ⚠️ 卡住 | Q5（count field 在 multi-precision 下怎麼定義） |
@@ -145,7 +145,7 @@
 | 本專題 🟡 | 封包格式：header `{n_cols, fill}`（iact 另有 `reset` 位元）+ address beats（iact 6×4b、weight 3×7b，dense 不送）+ data beats（iact 2×12b / dense 3×8b、weight 1×24b）。**paper 沒寫 address vector 怎麼送進 PE，這是暫定格式，之後可能改** |
 | Window 滑動 🟢🟡 | paper：滑動時把最前面的 C0U 段換成新的（§IV-A）🟢。做法 🟡（2026-10-14）：iact 兩個 spad 當 ring（9 槽 / 16 word）；每列第一個 window 一個封包送全部段（reset），之後每個 window 一個封包只送新的一段；window 算完就 drop 最舊段；live + 新段數 ≤ ⌈S/U⌉ 才收 header；16 word 的段用 full 旗標 |
 | 上游 | iact：local NoC；weight：weight router（不經 GLB） |
-| 下游 | addr / data spad；header 的 n_cols / fill 給 `csc_decode` |
+| 下游 | addr / data spad；header 的 n_cols / fill 給 `pe_control` 的 CSC column read |
 
 ---
 
@@ -238,10 +238,10 @@ DDR
 PE 內部:
   spad_iact_addr ─┐
   spad_iact_data ─┤
-  spad_wgt_addr  ─┼→ csc_decode → precision_packer → pe_psum ⇄ mac_top ─┬→ mult_16x16_dnc (INT)
-  spad_wgt_data  ─┘       (stage 1-5)              (stage 6-7)            └→ fp16_mult_top → fp16_round (FP)
-                                                      ↕
-                                                  spad_psum
+  spad_wgt_addr  ─┼→ pe_control (CSC read) → precision_packer → pe_psum ⇄ mac_top ─┬→ mult_16x16_dnc (INT)
+  spad_wgt_data  ─┘             (stage 1-5)                   (stage 6-7)          └→ fp16_mult_top → fp16_round (FP)
+                                                                   ↕
+                                                               spad_psum
   window 結束：pe_psum 讀 spad_psum，經 mac_top 加上 psum_in → psum_out → psum NoC（往上送）
 ```
 
