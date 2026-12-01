@@ -131,7 +131,7 @@ module pe_top (
     reg  [1:0] state;
 
     wire pc_win_ready, pc_win_done, ps_busy, ps_out_done;
-    wire i_loaded, w_loaded, i_idle_ld, w_idle_ld, i_pkt_done, w_pkt_done;
+    wire w_loaded, w_idle_ld, i_pkt_done, w_pkt_done;  // w_idle_ld: read by the cluster / mesh TB stats
     reg  i_fresh;                       // iact packet committed since the last window start
     wire [3:0] i_head, i_newest, i_tail, i_live, i_dbase;
     wire [8:0] i_full;
@@ -157,12 +157,13 @@ module pe_top (
         else if (i_pkt_done) i_fresh <= 1'b1;
     end
 
-    // SPad writes from the input ports only while no SPad is being read
+    // SPad writes from the input ports only while no SPad is being read.
+    // Not in the cycle a window starts: a packet commit (i_pkt_done) there
+    // would coincide with win_fire, which has priority in i_fresh above, so the
+    // packet would not count as fresh for the next window.
     wire load_en = (state == S_OUT) || (state == S_IDLE && !win_fire);
 
     // ---------------------------------------------------------- input ports
-    wire [3:0] i_n_cols;
-    wire [4:0] i_fill;
     wire [4:0] w_n_cols;
     wire [6:0] w_fill;
     wire [3:0] w_ring_unused_h, w_ring_unused_n, w_ring_unused_t, w_ring_unused_l, w_ring_unused_d;
@@ -175,7 +176,7 @@ module pe_top (
         .in_enable(iact_in_enable), .in_ready(iact_in_ready), .in_data(iact_in_data),
         .addr_we(ia_we), .addr_waddr(ia_waddr), .addr_wdata(ia_wdata),
         .data_we(id_we), .data_waddr(id_waddr), .data_wdata(id_wdata),
-        .n_cols(i_n_cols), .fill(i_fill), .loaded(i_loaded), .ld_idle(i_idle_ld), .pkt_done(i_pkt_done),
+        .n_cols(), .fill(), .loaded(), .ld_idle(), .pkt_done(i_pkt_done),   // ring mode: n_cols / fill unused
         .ring_head(i_head), .ring_newest(i_newest), .ring_tail(i_tail),
         .ring_live(i_live), .ring_dbase(i_dbase), .ring_full(i_full));
 

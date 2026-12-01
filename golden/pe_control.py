@@ -85,7 +85,9 @@ def psums_dense(segments, W, c0u, c0s):
 # RTL vectors for tb/unit/pe_control_tb.v (hex, one item per line):
 #   C i_sparse i_n_cols i_fill i_dcw w_sparse w_n_cols w_fill w_dcw c0u c0s n_seg
 #     n_iaddr n_idata n_waddr n_wdata n_ops
+#     ring_head ring_newest ring_tail ring_full(9b mask) ring_dbase
 #   <iact addr words> <iact data words> <weight addr words> <weight data words>
+#   (sliding-row cases: the 9 addr / 16 data words are the whole iact ring)
 #   <n_ops lines> iact(8b) then per lane: row weight(8b) gated
 # -----------------------------------------------------------------------------
 # -----------------------------------------------------------------------------
@@ -360,6 +362,11 @@ def gen_cases(rng, n_random=500):
     add([[0] * 4] * 3, [[3] * 11] * 4, 4, 11)
     add([[1] * 4] * 3, [[0] * 11] * 4, 4, 11)
     add([[7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]], [[_nz(rng) for _ in range(16)] for _ in range(32)], 16, 16)
+    # iact count-overflow placeholder (data 0, count 15): needs > 15 zeros in
+    # one segment, so C0U > 16 (here C0 = 4, U = 5, S = 4 -> n_seg = 1, the
+    # tail p >= C0S is skipped). The placeholder must not fetch weights.
+    add([[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0]],
+        [[_nz(rng) for _ in range(16)] for _ in range(8)], 20, 16)
 
     for i in range(n_random):
         c0 = rng.randint(1, 4)
@@ -377,18 +384,82 @@ def gen_cases(rng, n_random=500):
     return cases
 
 
+def _full_reload_ring(img):
+    """Ring state seen by pe_control when the window was written as one packet
+    from slot 0 / word 0 (the gen_cases images)."""
+    n, fill = img["i_n_cols"], img["i_fill"]
+    full = 0
+    if img["i_sparse"] and n and fill - img["i_addr"][-1] == 16:
+        full = 1 << (n - 1)
+    return dict(head=0, newest=(n - 1) % 9, tail=fill % 16, full=full, dbase=0)
+
+
+def gen_ring_cases(rng, n_rows=60):
+    """Sliding rows through the iact ring (golden/pe_load.py IactRing): each case
+    is one window, with the ring as it is after the previous windows' drops and
+    the new packet -- head != 0, data ranges wrapping past word 15, full slots,
+    dense dbase != 0. Replaces the old csc_decode_ring_tb coverage."""
+    from pe_load import IactRing, iact_row_packets
+    cases = []
+    directed = [(4, 4, 4, False), (4, 4, 4, False), (16, 1, 1, False), (8, 1, 2, False)]
+    for row in range(n_rows):
+        if directed:
+            c0, u, s, idn = directed.pop()          # 16-word segments (full flag) first
+        else:
+            c0, u = rng.randint(1, 4), rng.randint(1, 4)
+            s = rng.randint(1, 16 // c0)
+            idn = rng.random() < 0.25
+        c0u, c0s = c0 * u, c0 * s
+        n_seg = math.ceil(c0s / c0u)
+        if n_seg > 9:
+            continue
+        m0 = rng.randint(1, 32)
+        isp = 0.0 if row < 4 else rng.choice([0.0, 0.3, 0.6, 0.9])
+        wsp = rng.choice([0.0, 0.3, 0.6, 0.9])
+        segs = [[0 if rng.random() < isp else _nz(rng) for _ in range(c0u)]
+                for _ in range(n_seg + rng.randint(1, 10))]
+        W = [[0 if rng.random() < wsp else _nz(rng) for _ in range(c0s)] for _ in range(m0)]
+        try:
+            pkts = iact_row_packets(segs, n_seg, idn)
+        except AssertionError:
+            continue
+        ring = IactRing()
+        row_cases = []
+        for e, pk in enumerate(pkts):
+            if e:
+                ring.drop(idn, c0u)
+            ring.load(pk, idn, n_seg)
+            if ring.live_words(idn, c0u) > 16:
+                row_cases = []
+                break
+            try:
+                img, ops = pe_window_ops(segs[e:e + n_seg], W, c0u, c0s, idn, False)
+            except AssertionError:
+                row_cases = []
+                break
+            assert psums_from_ops(ops, m0) == psums_dense(segs[e:e + n_seg], W, c0u, c0s)
+            img = dict(img, i_addr=list(ring.addr), i_data=list(ring.data))
+            ring_st = dict(head=ring.head, newest=ring.newest, tail=ring.tail, dbase=ring.dbase,
+                           full=sum(1 << i for i, f in enumerate(ring.full) if f))
+            row_cases.append((img, ops, ring_st))
+        cases.extend(row_cases)
+    return cases
+
+
 def write_rtl_vectors(out_dir, seed=0):
     rng = random.Random(seed)
-    cases = gen_cases(rng)
+    cases = [(img, ops, _full_reload_ring(img)) for img, ops in gen_cases(rng)]
+    cases += gen_ring_cases(rng)
     path = Path(out_dir) / "pe_control_vectors.hex"
     n_ops = 0
     with path.open("w") as f:
-        for img, ops in cases:
+        for img, ops, rs in cases:
             f.write("C " + " ".join(f"{img[k]:x}" for k in (
                 "i_sparse", "i_n_cols", "i_fill", "i_dcw", "w_sparse", "w_n_cols", "w_fill",
                 "w_dcw", "c0u", "c0s", "n_seg")) +
                 f" {len(img['i_addr']):x} {len(img['i_data']):x} {len(img['w_addr']):x}"
-                f" {len(img['w_data']):x} {len(ops):x}\n")
+                f" {len(img['w_data']):x} {len(ops):x}" +
+                f" {rs['head']:x} {rs['newest']:x} {rs['tail']:x} {rs['full']:x} {rs['dbase']:x}\n")
             for key in ("i_addr", "i_data", "w_addr", "w_data"):
                 for v in img[key]:
                     f.write(f"{v:x}\n")

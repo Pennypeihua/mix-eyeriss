@@ -9,6 +9,10 @@
 // collect the MAC-side beats in order, then wait for win_done.
 // Back-pressure pattern rotates per case: 0 = mac_ready always 1,
 // 1 = mac_ready random 75 %.
+// Each case also sets the iact ring state (head / newest / tail / full /
+// dbase): full-reload windows start at slot 0, the sliding-row cases use the
+// ring as golden/pe_load.py IactRing leaves it (head != 0, wrapping ranges,
+// full slots, dense dbase != 0).
 //
 // Vector file format: see golden/pe_control.py (write_rtl_vectors).
 // Generate first:  python golden/pe_control.py
@@ -28,8 +32,8 @@ module pe_control_tb;
     // config
     logic       iact_sparse_en, wght_sparse_en;
     logic [4:0] cfg_i_dense_col_words;
-    // a full-reload image = an iact ring with head 0 (pe_control's ring inputs)
-    logic [3:0] i_head = 4'd0, i_newest, i_tail, i_dbase = 4'd0;
+    // iact ring state (pe_control's ring inputs), set per case from the vectors
+    logic [3:0] i_head, i_newest, i_tail, i_dbase;
     logic [8:0] i_full;
     logic [4:0] cfg_w_n_cols;
     logic [6:0] cfg_w_fill, cfg_w_dense_col_words;
@@ -82,6 +86,7 @@ module pe_control_tb;
     logic [7:0] tag;
     integer c_isp, c_inc, c_ifill, c_idcw, c_wsp, c_wnc, c_wfill, c_wdcw, c_c0u, c_c0s, c_nseg;
     integer n_ia, n_id, n_wa, n_wd, n_ops;
+    integer c_head, c_newest, c_tail, c_full, c_dbase;
 
     logic [3:0]  q_ia [16];
     logic [11:0] q_id [16];
@@ -217,7 +222,7 @@ module pe_control_tb;
         {ia_we, id_we, wa_we, wd_we} = 0;
         win_enable = 0; mac_ready = 1;
         {iact_sparse_en, wght_sparse_en} = 2'b11;
-        {i_newest, i_tail, i_full, cfg_i_dense_col_words, cfg_w_n_cols, cfg_w_fill,
+        {i_head, i_newest, i_tail, i_dbase, i_full, cfg_i_dense_col_words, cfg_w_n_cols, cfg_w_fill,
          cfg_w_dense_col_words, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
@@ -232,16 +237,16 @@ module pe_control_tb;
         #1 rst_n = 1;
 
         while (!$feof(fd)) begin
-            r = $fscanf(fd, " %c %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h", tag,
+            r = $fscanf(fd, " %c %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h", tag,
                         c_isp, c_inc, c_ifill, c_idcw, c_wsp, c_wnc, c_wfill, c_wdcw,
-                        c_c0u, c_c0s, c_nseg, n_ia, n_id, n_wa, n_wd, n_ops);
-            if (r == 17 && tag == "C") begin
+                        c_c0u, c_c0s, c_nseg, n_ia, n_id, n_wa, n_wd, n_ops,
+                        c_head, c_newest, c_tail, c_full, c_dbase);
+            if (r == 22 && tag == "C") begin
                 read_case();
                 load_spads();
                 iact_sparse_en = c_isp;
-                i_newest = c_inc - 1; i_tail = c_ifill % 16;
-                i_full = 0;
-                if (c_isp && c_inc > 0 && c_ifill - q_ia[c_inc - 1] == 16) i_full[c_inc - 1] = 1'b1;
+                i_head = c_head; i_newest = c_newest; i_tail = c_tail;
+                i_full = c_full; i_dbase = c_dbase;
                 cfg_i_dense_col_words = c_idcw;
                 wght_sparse_en = c_wsp; cfg_w_n_cols = c_wnc; cfg_w_fill = c_wfill;
                 cfg_w_dense_col_words = c_wdcw;

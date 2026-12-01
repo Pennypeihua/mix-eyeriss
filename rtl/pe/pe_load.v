@@ -29,7 +29,13 @@
 // (new row). A header is taken only if live + n_cols <= cfg_n_seg (reset:
 // n_cols <= cfg_n_seg), so the ring never holds more than one window.
 // ring_full marks a slot whose segment has 16 words (length would read 0).
-// The ring state only changes when a packet is complete (atomic commit).
+// Only the packet's last segment is checked: a 16-word segment needs
+// C0U >= 16, and C0S <= 16 then forces U >= S, so n_seg = 1 and the packet
+// holds that one segment (golden/pe_mapping.py limits).
+// The ring state changes when a packet is complete (commit), except: a
+// reset header empties the ring when it is accepted, and ring_full[slot] is
+// cleared as the slot's address is written (that slot is not live). Both
+// happen only while en = 1, i.e. the PE is not reading the iact SPads.
 //
 // Simulation only (not in hardware, decided 2026-11-07 / 11-11): a header that
 // would overfill a SPad (Eyeriss v2 §IV-A, Fig. 17) raises sim_limit_error and
@@ -63,7 +69,7 @@ module pe_load #(
 
     input  wire                 sparse_en,
     input  wire                 en,
-    input  wire                 clear,          // weight: unused (kept for the port list)
+    input  wire                 clear,          // loaded <= 0; tied 0 in pe_top, pulsed by pe_load_tb
     input  wire                 drop,           // iact: oldest segment no longer needed
     input  wire [3:0]           cfg_n_seg,      // iact: segments per window
     input  wire [4:0]           cfg_dcw,        // iact dense: words per segment (C0U)

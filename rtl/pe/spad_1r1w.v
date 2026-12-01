@@ -4,8 +4,8 @@
 // -----------------------------------------------------------------------------
 // spad_1r1w : generic PE scratchpad, 1 read port + 1 write port
 //
-// Shared by spad_iact_addr / spad_iact_data / spad_weight_addr /
-// spad_weight_data (thin wrappers that only fix DEPTH / WIDTH).
+// Shared by spad_iact_data / spad_weight_data (thin wrappers that only fix
+// DEPTH / WIDTH). The two address SPads use spad_2r1w.v.
 //
 //   - synchronous read, 1-cycle latency (one pipeline stage per SPad access,
 //     Eyeriss v2 §IV-A; same as OpenEye RAM_*_generic)

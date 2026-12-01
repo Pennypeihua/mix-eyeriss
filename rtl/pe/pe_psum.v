@@ -11,6 +11,10 @@
 //   output  : after the window, stream the M0 psums out two per transfer,
 //             each = local psum + the psum coming from the PE below (also
 //             added by mac_top, add_sel = 1)
+//   odd M0  : the last transfer's second psum is row M0, which is never
+//             written (row_valid = 0, reads 0), plus the upper half of
+//             psum_in. The 40b word is passed on whole; golden/cluster.py
+//             expects 0 in that lane.
 //
 // Split with mac_top (docs/module-spec.md, 2026-10-14): this module is the
 // precision-independent part (addresses, forwarding, valid bits, sequencing);

@@ -30,8 +30,11 @@
 // gives the window position. i_newest / i_tail / i_full / i_dbase describe
 // the ring for csc_decode (RING = 1).
 //
-// win_enable / win_ready starts a window; win_done pulses once after the last
-// MAC beat of the window has been accepted (mac_enable && mac_ready).
+// win_enable / win_ready starts a window; win_done pulses once when every
+// segment has been requested and stages 1-5 are empty. That is at least two
+// cycles after the last MAC beat is accepted (mac_enable && mac_ready), later
+// if iacts that fetch no weights are still being read; a window with no MAC
+// beat at all (every iact zero) also ends with win_done.
 // Config must be stable from win start to win_done.
 //
 // SPad sizes: Eyeriss v2 Fig. 17 / Table IV. Reference: golden/pe_control.py
@@ -53,8 +56,8 @@ module pe_control (
     input  wire [8:0]                  i_full,                // slot holds 16 words
     input  wire [3:0]                  i_dbase,               // dense: first word of segment 0
     input  wire                        wght_sparse_en,
-    input  wire [4:0]                  cfg_w_n_cols,          // weight columns (C0S)
-    input  wire [6:0]                  cfg_w_fill,            // weight data words written
+    input  wire [4:0]                  cfg_w_n_cols,          // columns of the weight packet (header, not config)
+    input  wire [6:0]                  cfg_w_fill,            // data words of the weight packet (header, not config)
     input  wire [6:0]                  cfg_w_dense_col_words, // dense: ceil(M0 / 2)
     input  wire [4:0]                  cfg_c0u,               // iacts per segment
     input  wire [4:0]                  cfg_c0s,               // iacts per window
@@ -132,12 +135,10 @@ module pe_control (
     end
 
     // ---------------------------------------------------- stages 1-2: iact
-    wire                 i_out_enable, i_out_ready, i_out_last;
-    wire [3:0]           i_out_col;
+    wire                 i_out_enable, i_out_ready;
     wire [3:0]           i_out_side;            // k: segment index in the window
     wire [`ROW_W-1:0]    i_out_row;
     wire [`DATA_W-1:0]   i_out_data;
-    wire [0:0]           i_out_gated;
 
     csc_decode #(
         .LANES(1), .COUNT_W(`COUNT_W), .DATA_W(`DATA_W),
@@ -152,9 +153,9 @@ module pe_control (
         .addr_re0(i_addr_re0), .addr_raddr0(i_addr_raddr0), .addr_rdata0(i_addr_rdata0),
         .addr_re1(i_addr_re1), .addr_raddr1(i_addr_raddr1), .addr_rdata1(i_addr_rdata1),
         .data_re(i_data_re), .data_raddr(i_data_raddr), .data_rdata(i_data_rdata),
-        .out_enable(i_out_enable), .out_ready(i_out_ready), .out_col(i_out_col),
-        .out_side(i_out_side), .out_last(i_out_last), .out_row(i_out_row),
-        .out_data(i_out_data), .out_gated(i_out_gated), .idle(i_idle)
+        .out_enable(i_out_enable), .out_ready(i_out_ready), .out_col(),
+        .out_side(i_out_side), .out_last(), .out_row(i_out_row),
+        .out_data(i_out_data), .out_gated(), .idle(i_idle)
     );
 
     // ------------------------------------- iact -> weight column (stage 2/3)
@@ -166,8 +167,6 @@ module pe_control (
     assign     i_out_ready  = need_w ? w_req_ready : 1'b1;      // drop: consume at once
 
     // ---------------------------------------------------- stages 3-5: weight
-    wire                        w_out_last;
-    wire [3:0]                  w_out_col;
     wire                        w_out_enable, w_out_ready;
     wire [`DATA_W-1:0]          w_out_iact;
     wire [`SIMD*`ROW_W-1:0]     w_out_row;
@@ -188,8 +187,8 @@ module pe_control (
         .addr_re0(w_addr_re0), .addr_raddr0(w_addr_raddr0), .addr_rdata0(w_addr_rdata0),
         .addr_re1(w_addr_re1), .addr_raddr1(w_addr_raddr1), .addr_rdata1(w_addr_rdata1),
         .data_re(w_data_re), .data_raddr(w_data_raddr), .data_rdata(w_data_rdata),
-        .out_enable(w_out_enable), .out_ready(w_out_ready), .out_col(w_out_col),
-        .out_side(w_out_iact), .out_last(w_out_last), .out_row(w_out_row),
+        .out_enable(w_out_enable), .out_ready(w_out_ready), .out_col(),
+        .out_side(w_out_iact), .out_last(), .out_row(w_out_row),
         .out_data(w_out_wght), .out_gated(w_out_gated), .idle(w_idle)
     );
 

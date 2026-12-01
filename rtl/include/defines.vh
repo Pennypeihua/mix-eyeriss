@@ -35,7 +35,8 @@
 `define PSUM_DEPTH  32
 
 // SETTLED -- row index on the PE -> MAC interface = psum address. Max M0 = 32;
-// 6b so a SIMD pad lane (row = M0, always gated) does not wrap.
+// 6b so a SIMD pad lane (row = previous row + 1 <= M0, always gated) does not
+// wrap when the column's last non-zero is at row M0 - 1.
 `define ROW_W       6
 
 // SETTLED -- MAC operand container (mult_16x16_dnc): 1x FP16 / 2x INT8 /
