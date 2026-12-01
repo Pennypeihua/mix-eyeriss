@@ -6,9 +6,9 @@
 //
 // Used by the two CSC address SPads (spad_iact_addr, spad_weight_addr; thin
 // wrappers that only fix DEPTH / WIDTH). The second read port is this
-// project's choice (not in the paper): csc_decode reads a column's start
-// addr[c] and the next start addr[c+1] in the same cycle, so a jump to any
-// column costs no bubble. Both address SPads are registers in Eyeriss v2
+// project's choice (not in the paper): the CSC column reads in pe_control
+// read a column's start addr[c] and the next start addr[c+1] in the same
+// cycle, so a jump to any column costs no bubble. Both address SPads are registers in Eyeriss v2
 // Fig. 17, so the extra port is one more read mux.
 //
 // Behaviour otherwise identical to spad_1r1w.v: synchronous read, 1-cycle

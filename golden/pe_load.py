@@ -23,7 +23,8 @@
 #                             fixed to 0, §IV-A), whatever the beat carries.
 #                             No 3 × 8b weight beat: §III-C gives that only
 #                             for iacts (decided 2026-10-27)
-# n_cols / fill from the header replace the per-window config of csc_decode.
+# n_cols / fill from the header replace the per-window config of the CSC
+# column reads in pe_control.
 # Unused fields in the last address / data beat are 0.
 # iact addresses in a packet are relative to the packet (first segment = 0).
 #

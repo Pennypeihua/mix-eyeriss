@@ -4,110 +4,137 @@
 // -----------------------------------------------------------------------------
 // pe_control : Eyeriss v2 sparse PE control, pipeline stages 1-5 (one window)
 //
-// Eyeriss v2 §IV-A: 7 stages -- two fetch non-zero iacts, three read the
-// corresponding weights, two do the MAC and write the psum back / out; iact is
-// read before weight so that a weight is only read for a non-zero iact.
-// One clock per stage (2026-10-14):
-//   1 iact addr SPad read                  (iact csc_decode, stage A)
-//   2 iact data SPad read                  (iact csc_decode, stage B)
-//   3 window position from the iact; weight addr SPad read (weight csc_decode A)
-//   4 weight data SPad read                (weight csc_decode B)
-//   5 psum address = accumulated counts (§IV-A: "the corresponding addresses
-//     of the psums to update can be calculated by accumulating the counts"),
-//     registered in s5_* below
-//   6-7 MAC + psum read/update -- pe_psum / mac_top (mac_* port)
-// Which work sits in which of the three weight stages is not spelled out in
-// the paper; this split is this project's reading of §IV-A.
+// Eyeriss v2 §IV-A, Fig. 17: the sparse PE has seven pipeline stages and five
+// SPads. The first two stages fetch non-zero iacts, the next three read the
+// corresponding weights, the last two do the MAC and write the psum back / out.
+// The iact is read before the weight, so a weight is only read for a non-zero
+// iact. In the CSC format the address must be read before the count-data pair.
+//
+// One clock per stage (2026-10-14). Stages 1-5 are in this module:
+//   1  iact address SPad read  (iact CSC column read, sub-stage A)
+//   2  iact data SPad read     (iact CSC column read, sub-stages B / O)
+//   3  window position of the iact; weight address SPad read
+//                              (weight CSC column read, sub-stage A)
+//   4  weight data SPad read   (weight CSC column read, sub-stages B / O)
+//   5  psum address = accumulated counts (§IV-A: "the corresponding addresses
+//      of the psums to update can be calculated by accumulating the counts"),
+//      registered in s5_*
+//   6-7 MAC and psum read / update: pe_psum + mac_top (mac_* port)
+// Which work sits in which of the three weight stages is not spelled out in the
+// paper; this split is this project's reading of §IV-A.
+//
+// CSC column read (iact and weight sections below, formerly csc_decode.v):
+// one request reads one column (one iact segment / one weight column) and
+// returns one data SPad word per cycle.
+//   A  request accepted; the address SPad reads address[c] and address[c+1]
+//      (the column's first word and the next column's first word, §IV-A,
+//      Fig. 16) on its two read ports (the second port is this project's)
+//   B  address SPad output = start / end; one data SPad read per cycle
+//   O  data SPad output = one count-data pair per lane (held while the next
+//      stage is not ready)
+//   Back-to-back columns have no bubble; an empty column costs one cycle in B.
+// The address SPads store column start addresses only; the last column ends
+// at the data SPad fill count (golden/csc_encode.py). Dense mode (§IV-A end):
+// the address SPads are not read and the count is fixed to 0.
+// Row of a pair = previous row + count + 1 (the column starts at row -1):
+// count = number of leading zeros before the non-zero value (§IV-A).
 //
 // Window position -> weight column (golden/pe_control.py):
 //   iact at row r of segment k -> window position p = k*C0U + r -> weight
 //   column p. Positions p >= C0S (tail of the last segment) and zero iacts
 //   (dense zeros, count-overflow placeholders) fetch no weights.
-// The iact value rides to the MAC stage as the weight decoder's sideband.
 // Window sliding (§IV-A, 2026-10-14): the iact SPads are rings kept by
 // pe_load (golden/pe_load.py IactRing). Segment k of the window is in slot
-// (i_head + k) mod 9; k rides through the iact decoder as its sideband and
-// gives the window position. i_newest / i_tail / i_full / i_dbase describe
-// the ring for csc_decode (RING = 1).
+// (i_head + k) mod 9.
 //
 // win_enable / win_ready starts a window; win_done pulses once when every
 // segment has been requested and stages 1-5 are empty. That is at least two
 // cycles after the last MAC beat is accepted (mac_enable && mac_ready), later
 // if iacts that fetch no weights are still being read; a window with no MAC
 // beat at all (every iact zero) also ends with win_done.
-// Config must be stable from win start to win_done.
+// Config and ring state must be stable from win start to win_done.
 //
-// SPad sizes: Eyeriss v2 Fig. 17 / Table IV. Reference: golden/pe_control.py
+// SPad sizes: Eyeriss v2 Fig. 17 / Table IV.
+// Reference: golden/pe_control.py, golden/csc_decode.py (column_beats).
 // -----------------------------------------------------------------------------
 
 `include "defines.vh"
 
 module pe_control (
-    input  wire                        clk,
-    input  wire                        rst_n,
+    input  wire                        clk,                    // PE clock
+    input  wire                        rst_n,                  // synchronous reset, active low
 
-    // config: iact (9×4b addr, 16×12b data) and weight (16×7b addr, 96×24b data)
-    input  wire                        iact_sparse_en,
-    input  wire [4:0]                  cfg_i_dense_col_words, // dense: C0U
-    // iact ring state (pe_load)
-    input  wire [3:0]                  i_head,                // slot of window segment 0
-    input  wire [3:0]                  i_newest,              // newest live slot
-    input  wire [3:0]                  i_tail,                // end word of the newest slot
-    input  wire [8:0]                  i_full,                // slot holds 16 words
-    input  wire [3:0]                  i_dbase,               // dense: first word of segment 0
-    input  wire                        wght_sparse_en,
-    input  wire [4:0]                  cfg_w_n_cols,          // columns of the weight packet (header, not config)
-    input  wire [6:0]                  cfg_w_fill,            // data words of the weight packet (header, not config)
-    input  wire [6:0]                  cfg_w_dense_col_words, // dense: ceil(M0 / 2)
-    input  wire [4:0]                  cfg_c0u,               // iacts per segment
-    input  wire [4:0]                  cfg_c0s,               // iacts per window
-    input  wire [3:0]                  cfg_n_seg,             // ceil(C0S / C0U)
+    // ---- per-layer config (stable from win start to win_done)
+    input  wire                        iact_sparse_en,         // 1: iacts in CSC format, 0: dense (§IV-A end)
+    input  wire [4:0]                  cfg_i_dense_col_words,  // dense iacts: words per segment (C0U)
+    input  wire                        wght_sparse_en,         // 1: weights in CSC format, 0: dense
+    input  wire [6:0]                  cfg_w_dense_col_words,  // dense weights: words per column, ceil(M0 / 2)
+    input  wire [4:0]                  cfg_c0u,                // iacts per segment (C0 x U)
+    input  wire [4:0]                  cfg_c0s,                // iacts per window (C0 x S)
+    input  wire [3:0]                  cfg_n_seg,              // segments per window, ceil(C0S / C0U)
 
-    // window start / done
-    input  wire                        win_enable,
-    output wire                        win_ready,
-    output reg                         win_done,
+    // ---- iact ring state (from the iact pe_load)
+    input  wire [3:0]                  i_head,                 // slot of window segment 0
+    input  wire [3:0]                  i_newest,               // newest live slot (its segment ends at i_tail)
+    input  wire [3:0]                  i_tail,                 // iact data SPad word after the newest segment
+    input  wire [8:0]                  i_full,                 // per slot: segment holds 16 words
+    input  wire [3:0]                  i_dbase,                // dense iacts: first word of window segment 0
 
-    // iact SPads (read ports)
-    output wire                        i_addr_re0,
-    output wire [3:0]                  i_addr_raddr0,
-    input  wire [3:0]                  i_addr_rdata0,
-    output wire                        i_addr_re1,
-    output wire [3:0]                  i_addr_raddr1,
-    input  wire [3:0]                  i_addr_rdata1,
-    output wire                        i_data_re,
-    output wire [3:0]                  i_data_raddr,
-    input  wire [`PAIR_W-1:0]          i_data_rdata,
+    // ---- weight packet header (from the weight pe_load; not config)
+    input  wire [4:0]                  cfg_w_n_cols,           // columns in the weight packet
+    input  wire [6:0]                  cfg_w_fill,             // data words in the weight packet (end of the last column)
 
-    // weight SPads (read ports)
-    output wire                        w_addr_re0,
-    output wire [3:0]                  w_addr_raddr0,
-    input  wire [6:0]                  w_addr_rdata0,
-    output wire                        w_addr_re1,
-    output wire [3:0]                  w_addr_raddr1,
-    input  wire [6:0]                  w_addr_rdata1,
-    output wire                        w_data_re,
-    output wire [6:0]                  w_data_raddr,
-    input  wire [`SIMD*`PAIR_W-1:0]    w_data_rdata,
+    // ---- window handshake
+    input  wire                        win_enable,             // start a window
+    output wire                        win_ready,              // no window running
+    output reg                         win_done,               // pulse: window finished in stages 1-5
 
-    // stage 5 -> MAC stage (one beat per weight data word, SIMD lanes)
-    output wire                        mac_enable,
-    input  wire                        mac_ready,
-    output wire [`DATA_W-1:0]          mac_iact,
-    output wire [`SIMD*`ROW_W-1:0]     mac_row,     // psum address per lane
-    output wire [`SIMD*`DATA_W-1:0]    mac_wght,
-    output wire [`SIMD-1:0]            mac_gated
+    // ---- iact address SPad, 9 x 4b (read ports)
+    output wire                        i_addr_re0,             // read enable, port 0 (address[c])
+    output wire [3:0]                  i_addr_raddr0,          // slot c
+    input  wire [3:0]                  i_addr_rdata0,          // first data word of segment c
+    output wire                        i_addr_re1,             // read enable, port 1 (address[c+1])
+    output wire [3:0]                  i_addr_raddr1,          // slot c + 1 (mod 9)
+    input  wire [3:0]                  i_addr_rdata1,          // first data word of the next segment
+    // ---- iact data SPad, 16 x 12b (read port)
+    output wire                        i_data_re,              // read enable
+    output wire [3:0]                  i_data_raddr,           // word address
+    input  wire [`PAIR_W-1:0]          i_data_rdata,           // {count[3:0], data[7:0]}
+
+    // ---- weight address SPad, 16 x 7b (read ports)
+    output wire                        w_addr_re0,             // read enable, port 0 (address[p])
+    output wire [3:0]                  w_addr_raddr0,          // weight column p
+    input  wire [6:0]                  w_addr_rdata0,          // first data word of column p
+    output wire                        w_addr_re1,             // read enable, port 1 (address[p+1])
+    output wire [3:0]                  w_addr_raddr1,          // weight column p + 1
+    input  wire [6:0]                  w_addr_rdata1,          // first data word of column p + 1
+    // ---- weight data SPad, 96 x 24b (read port)
+    output wire                        w_data_re,              // read enable
+    output wire [6:0]                  w_data_raddr,           // word address
+    input  wire [`SIMD*`PAIR_W-1:0]    w_data_rdata,           // two count-data pairs (SIMD lanes 1, 0)
+
+    // ---- stage 5 -> MAC stage (one beat per weight data word, two SIMD lanes)
+    output wire                        mac_enable,             // beat valid
+    input  wire                        mac_ready,              // MAC stage takes the beat
+    output wire [`DATA_W-1:0]          mac_iact,               // non-zero iact (same for both lanes)
+    output wire [`SIMD*`ROW_W-1:0]     mac_row,                // psum address per lane
+    output wire [`SIMD*`DATA_W-1:0]    mac_wght,               // weight per lane
+    output wire [`SIMD-1:0]            mac_gated               // lane holds the all-zero pad pair (§IV-B)
 );
 
-    // ---------------------------------------------------------- window FSM
-    reg        running;
+    // =========================================================================
+    // Window control: start a window, request its segments k = 0 .. n_seg-1 in
+    // order, finish when all are requested and stages 1-5 are empty.
+    // =========================================================================
+    reg        running;                 // a window is in progress
     reg        s5_valid;                // stage-5 register holds a beat
-    reg  [3:0] seg;                     // next iact segment to request
-    wire       i_idle, w_idle;
+    reg  [3:0] seg;                     // next iact segment to request (k)
+    wire       i_idle, w_idle;          // iact / weight column reads empty
 
     assign win_ready = !running;
     wire win_fire = win_enable && win_ready;
 
+    // segment k of the window sits in ring slot (i_head + k) mod 9
     wire        i_req_ready;
     wire        i_req_enable = running && (seg < cfg_n_seg);
     wire [4:0]  slot_sum     = i_head + seg;                      // <= 8 + 8
@@ -134,67 +161,289 @@ module pe_control (
         end
     end
 
-    // ---------------------------------------------------- stages 1-2: iact
-    wire                 i_out_enable, i_out_ready;
-    wire [3:0]           i_out_side;            // k: segment index in the window
-    wire [`ROW_W-1:0]    i_out_row;
-    wire [`DATA_W-1:0]   i_out_data;
+    // =========================================================================
+    // Stages 1-2: iact CSC column read (one segment per request, one lane,
+    // iact SPads are rings). The segment index k travels with the request and
+    // comes out with every iact (i_out_side).
+    // =========================================================================
 
-    csc_decode #(
-        .LANES(1), .COUNT_W(`COUNT_W), .DATA_W(`DATA_W),
-        .ADDR_DEPTH(9), .ADDR_W(4), .DATA_DEPTH(16), .ROW_W(`ROW_W), .SIDE_W(4), .RING(1)
-    ) u_iact (
-        .clk(clk), .rst_n(rst_n),
-        .sparse_en(iact_sparse_en), .cfg_n_cols(4'd0), .cfg_fill(5'd0),
-        .cfg_dense_col_words(cfg_i_dense_col_words),
-        .ring_newest(i_newest), .ring_tail(i_tail), .ring_full(i_full), .ring_dbase(i_dbase),
-        .req_enable(i_req_enable), .req_ready(i_req_ready), .req_col(i_slot), .req_rel(seg),
-        .req_side(seg),
-        .addr_re0(i_addr_re0), .addr_raddr0(i_addr_raddr0), .addr_rdata0(i_addr_rdata0),
-        .addr_re1(i_addr_re1), .addr_raddr1(i_addr_raddr1), .addr_rdata1(i_addr_rdata1),
-        .data_re(i_data_re), .data_raddr(i_data_raddr), .data_rdata(i_data_rdata),
-        .out_enable(i_out_enable), .out_ready(i_out_ready), .out_col(),
-        .out_side(i_out_side), .out_last(), .out_row(i_out_row),
-        .out_data(i_out_data), .out_gated(), .idle(i_idle)
-    );
+    // ---- outputs of this section (declared first: used before their logic)
+    wire              i_out_enable, i_out_ready;   // iact valid / taken by stage 3
+    wire [`ROW_W-1:0] i_out_row;                   // row r of the iact inside its segment
 
-    // ------------------------------------- iact -> weight column (stage 2/3)
-    wire [8:0] win_pos  = i_out_side * cfg_c0u + i_out_row;    // k*C0U + r
+    // ---- sub-stage A, request side: is there an address[c+1] (else the
+    // segment ends at the ring tail), next slot, dense start word
+    wire       i_req_has_next = i_slot != i_newest;
+    wire [3:0] i_next_slot    = (i_slot == 4'd8) ? 4'd0 : i_slot + 1'b1;
+    wire [4:0] i_req_dstart   = 5'((i_dbase + seg * cfg_i_dense_col_words) % 16);
+
+    // ---- sub-stage A, address SPad reads (sparse only)
+    wire i_a_take;                      // sub-stage B takes A this cycle
+    reg  i_a_valid;
+    assign i_req_ready   = !i_a_valid || i_a_take;
+    assign i_addr_re0    = i_req_fire && iact_sparse_en;
+    assign i_addr_raddr0 = i_slot;
+    assign i_addr_re1    = i_req_fire && iact_sparse_en && i_req_has_next;
+    assign i_addr_raddr1 = i_next_slot;
+
+    // ---- sub-stage A registers (request kept while the address SPad reads)
+    reg [3:0] i_a_seg;                  // k of the requested segment
+    reg       i_a_has_next;             // address[c+1] exists
+    reg       i_a_full;                 // slot holds 16 words
+    reg [4:0] i_a_dstart;               // dense start word
+
+    always @(posedge clk) begin
+        if (!rst_n)
+            i_a_valid <= 1'b0;
+        else if (i_req_fire)
+            i_a_valid <= 1'b1;
+        else if (i_a_take)
+            i_a_valid <= 1'b0;
+
+        if (i_req_fire) begin
+            i_a_seg      <= seg;
+            i_a_has_next <= i_req_has_next;
+            i_a_full     <= i_full[i_slot];
+            i_a_dstart   <= i_req_dstart;
+        end
+    end
+
+    // ---- segment range from the address SPad outputs (held until A is
+    // taken). Ring: length = (end - start) mod 16; a full slot with length 0
+    // holds 16 words.
+    wire [4:0] i_a_start = iact_sparse_en ? 5'(i_addr_rdata0) : i_a_dstart;
+    wire [4:0] i_a_end   = iact_sparse_en ? (i_a_has_next ? 5'(i_addr_rdata1) : 5'(i_tail))
+                                          : i_a_dstart + cfg_i_dense_col_words;
+    wire [4:0] i_a_span  = 5'((i_a_end - i_a_start) % 16);
+    wire [4:0] i_a_len   = !iact_sparse_en              ? cfg_i_dense_col_words
+                         : (i_a_full && i_a_span == 0)  ? 5'd16
+                         : i_a_span;
+
+    // ---- sub-stage B: one iact data SPad read per cycle. The first word of
+    // a segment is read straight from A (no bubble between segments).
+    reg       i_b_active;               // a segment is being read
+    reg [4:0] i_b_ptr, i_b_len;         // next word, words left
+    reg       i_b_first;                // next word is the segment's first
+    reg [3:0] i_b_seg;
+    reg       i_o_valid;
+
+    assign i_a_take = i_a_valid && !i_b_active;
+
+    wire [4:0] i_cur_ptr   = i_b_active ? i_b_ptr   : i_a_start;
+    wire [4:0] i_cur_len   = i_b_active ? i_b_len   : i_a_len;
+    wire       i_cur_first = i_b_active ? i_b_first : 1'b1;
+    wire [3:0] i_cur_seg   = i_b_active ? i_b_seg   : i_a_seg;
+    wire       i_cur_has   = i_b_active || (i_a_valid && i_a_len != 0);
+    wire       i_cur_last  = i_cur_len == 1;
+    wire [4:0] i_next_ptr  = (i_cur_ptr == 15) ? 5'd0 : i_cur_ptr + 1'b1;   // ring wrap
+
+    wire i_issue = i_cur_has && (!i_o_valid || i_out_ready);
+
+    assign i_data_re    = i_issue;
+    assign i_data_raddr = i_cur_ptr[3:0];
+
+    always @(posedge clk) begin
+        if (!rst_n)
+            i_b_active <= 1'b0;
+        else
+            i_b_active <= i_cur_has && !(i_issue && i_cur_last);
+
+        if (i_cur_has) begin
+            i_b_ptr   <= i_issue ? i_next_ptr : i_cur_ptr;
+            i_b_len   <= i_issue ? i_cur_len - 1'b1 : i_cur_len;
+            i_b_first <= i_issue ? 1'b0 : i_cur_first;
+            i_b_seg   <= i_cur_seg;
+        end
+    end
+
+    // ---- sub-stage O: iact data SPad output = one count-data pair (the
+    // SPad holds it while i_out_ready = 0); its row inside the segment
+    reg              i_o_first;
+    reg [3:0]        i_o_seg;
+    reg [`ROW_W-1:0] i_row_last;        // row of the previous pair of this segment
+
+    wire i_out_fire = i_o_valid && i_out_ready;
+
+    always @(posedge clk) begin
+        if (!rst_n)
+            i_o_valid <= 1'b0;
+        else if (i_issue)
+            i_o_valid <= 1'b1;
+        else if (i_out_ready)
+            i_o_valid <= 1'b0;
+
+        if (i_issue) begin
+            i_o_first <= i_cur_first;
+            i_o_seg   <= i_cur_seg;
+        end
+        if (i_out_fire)
+            i_row_last <= i_out_row;
+    end
+
+    wire [`COUNT_W-1:0] i_cnt = i_data_rdata[`DATA_W +: `COUNT_W];
+    assign              i_out_row  = (i_o_first ? {`ROW_W{1'b0}} : i_row_last + 1'b1) + i_cnt;
+    wire [`DATA_W-1:0]  i_out_data = i_data_rdata[`DATA_W-1:0];
+    wire [3:0]          i_out_side = i_o_seg;                     // k: segment index in the window
+
+    assign i_out_enable = i_o_valid;
+    assign i_idle       = !i_a_valid && !i_b_active && !i_o_valid;
+
+    // =========================================================================
+    // Stage 2/3: iact -> weight column. A non-zero iact at window position
+    // p < C0S requests weight column p; any other iact is dropped at once.
+    // =========================================================================
+    wire [8:0] win_pos  = i_out_side * cfg_c0u + i_out_row;    // p = k*C0U + r
     wire       need_w   = (i_out_data != 0) && (win_pos < cfg_c0s);
 
     wire       w_req_ready;
     wire       w_req_enable = i_out_enable && need_w;
     assign     i_out_ready  = need_w ? w_req_ready : 1'b1;      // drop: consume at once
 
-    // ---------------------------------------------------- stages 3-5: weight
-    wire                        w_out_enable, w_out_ready;
-    wire [`DATA_W-1:0]          w_out_iact;
-    wire [`SIMD*`ROW_W-1:0]     w_out_row;
-    wire [`SIMD*`DATA_W-1:0]    w_out_wght;
-    wire [`SIMD-1:0]            w_out_gated;
+    // =========================================================================
+    // Stages 3-4: weight CSC column read (one weight column per non-zero iact,
+    // two SIMD lanes per word, §IV-B). The iact value travels with the request
+    // and comes out with every weight word (w_out_iact).
+    // =========================================================================
+    wire [3:0] w_req_col  = win_pos[3:0];                       // p < C0S <= 16
+    wire       w_req_fire = w_req_enable && w_req_ready;
 
-    csc_decode #(
-        .LANES(`SIMD), .COUNT_W(`COUNT_W), .DATA_W(`DATA_W),
-        .ADDR_DEPTH(16), .ADDR_W(7), .DATA_DEPTH(96), .ROW_W(`ROW_W), .SIDE_W(`DATA_W)
-    ) u_wght (
-        .clk(clk), .rst_n(rst_n),
-        .sparse_en(wght_sparse_en), .cfg_n_cols(cfg_w_n_cols), .cfg_fill(cfg_w_fill),
-        .cfg_dense_col_words(cfg_w_dense_col_words),
-        .ring_newest(4'd0), .ring_tail(7'd0), .ring_full(16'd0), .ring_dbase(7'd0),
-        .req_enable(w_req_enable), .req_ready(w_req_ready), .req_col(win_pos[3:0]),
-        .req_rel(4'd0),
-        .req_side(i_out_data),
-        .addr_re0(w_addr_re0), .addr_raddr0(w_addr_raddr0), .addr_rdata0(w_addr_rdata0),
-        .addr_re1(w_addr_re1), .addr_raddr1(w_addr_raddr1), .addr_rdata1(w_addr_rdata1),
-        .data_re(w_data_re), .data_raddr(w_data_raddr), .data_rdata(w_data_rdata),
-        .out_enable(w_out_enable), .out_ready(w_out_ready), .out_col(),
-        .out_side(w_out_iact), .out_last(), .out_row(w_out_row),
-        .out_data(w_out_wght), .out_gated(w_out_gated), .idle(w_idle)
-    );
+    // ---- outputs of this section (declared first: used before their logic)
+    wire                     w_out_enable, w_out_ready;  // weight word valid / taken by stage 5
+    wire [`SIMD*`ROW_W-1:0]  w_out_row;                  // psum address per lane
+    wire [`SIMD*`DATA_W-1:0] w_out_wght;                 // weight per lane
+    wire [`SIMD-1:0]         w_out_gated;                // lane is the SIMD pad pair
 
-    // ---------------------------------------------------- stage 5 register
-    // psum addresses (out_row, accumulated counts) are formed while the weight
-    // data leaves the SPad; this register closes stage 5.
+    // ---- sub-stage A, request side: is there an address[p+1] (else the
+    // column ends at the weight packet's fill), next column, dense start word
+    wire       w_req_has_next = ({1'b0, w_req_col} + 1'b1) < cfg_w_n_cols;
+    wire [3:0] w_next_col     = w_req_col + 1'b1;
+    wire [6:0] w_req_dstart   = w_req_col * cfg_w_dense_col_words;
+
+    // ---- sub-stage A, address SPad reads (sparse only)
+    wire w_a_take;                      // sub-stage B takes A this cycle
+    reg  w_a_valid;
+    assign w_req_ready   = !w_a_valid || w_a_take;
+    assign w_addr_re0    = w_req_fire && wght_sparse_en;
+    assign w_addr_raddr0 = w_req_col;
+    assign w_addr_re1    = w_req_fire && wght_sparse_en && w_req_has_next;
+    assign w_addr_raddr1 = w_next_col;
+
+    // ---- sub-stage A registers (request kept while the address SPad reads)
+    reg [`DATA_W-1:0] w_a_iact;         // iact that requested this column
+    reg               w_a_has_next;     // address[p+1] exists
+    reg [6:0]         w_a_dstart;       // dense start word
+
+    always @(posedge clk) begin
+        if (!rst_n)
+            w_a_valid <= 1'b0;
+        else if (w_req_fire)
+            w_a_valid <= 1'b1;
+        else if (w_a_take)
+            w_a_valid <= 1'b0;
+
+        if (w_req_fire) begin
+            w_a_iact     <= i_out_data;
+            w_a_has_next <= w_req_has_next;
+            w_a_dstart   <= w_req_dstart;
+        end
+    end
+
+    // ---- column range from the address SPad outputs (held until A is taken)
+    wire [6:0] w_a_start = wght_sparse_en ? w_addr_rdata0 : w_a_dstart;
+    wire [6:0] w_a_end   = wght_sparse_en ? (w_a_has_next ? w_addr_rdata1 : cfg_w_fill)
+                                          : w_a_dstart + cfg_w_dense_col_words;
+    wire [6:0] w_a_len   = !wght_sparse_en ? cfg_w_dense_col_words : w_a_end - w_a_start;
+
+    // ---- sub-stage B: one weight data SPad read per cycle. The first word of
+    // a column is read straight from A (no bubble between columns).
+    reg               w_b_active;       // a column is being read
+    reg [6:0]         w_b_ptr, w_b_len; // next word, words left
+    reg               w_b_first;        // next word is the column's first
+    reg [`DATA_W-1:0] w_b_iact;
+    reg               w_o_valid;
+
+    assign w_a_take = w_a_valid && !w_b_active;
+
+    wire [6:0]         w_cur_ptr   = w_b_active ? w_b_ptr   : w_a_start;
+    wire [6:0]         w_cur_len   = w_b_active ? w_b_len   : w_a_len;
+    wire               w_cur_first = w_b_active ? w_b_first : 1'b1;
+    wire [`DATA_W-1:0] w_cur_iact  = w_b_active ? w_b_iact  : w_a_iact;
+    wire               w_cur_has   = w_b_active || (w_a_valid && w_a_len != 0);
+    wire               w_cur_last  = w_cur_len == 1;
+    wire [6:0]         w_next_ptr  = (w_cur_ptr == 95) ? 7'd0 : w_cur_ptr + 1'b1;
+
+    wire w_issue = w_cur_has && (!w_o_valid || w_out_ready);
+
+    assign w_data_re    = w_issue;
+    assign w_data_raddr = w_cur_ptr;
+
+    always @(posedge clk) begin
+        if (!rst_n)
+            w_b_active <= 1'b0;
+        else
+            w_b_active <= w_cur_has && !(w_issue && w_cur_last);
+
+        if (w_cur_has) begin
+            w_b_ptr   <= w_issue ? w_next_ptr : w_cur_ptr;
+            w_b_len   <= w_issue ? w_cur_len - 1'b1 : w_cur_len;
+            w_b_first <= w_issue ? 1'b0 : w_cur_first;
+            w_b_iact  <= w_cur_iact;
+        end
+    end
+
+    // ---- sub-stage O: weight data SPad output = two count-data pairs (the
+    // SPad holds them while w_out_ready = 0)
+    reg               w_o_first;
+    reg [`DATA_W-1:0] w_o_iact;
+    reg [`ROW_W-1:0]  w_row_last;       // row of lane 1 of the previous word of this column
+
+    wire w_out_fire = w_o_valid && w_out_ready;
+
+    always @(posedge clk) begin
+        if (!rst_n)
+            w_o_valid <= 1'b0;
+        else if (w_issue)
+            w_o_valid <= 1'b1;
+        else if (w_out_ready)
+            w_o_valid <= 1'b0;
+
+        if (w_issue) begin
+            w_o_first <= w_cur_first;
+            w_o_iact  <= w_cur_iact;
+        end
+        if (w_out_fire)
+            w_row_last <= w_out_row[(`SIMD-1)*`ROW_W +: `ROW_W];
+    end
+
+    // ---- stage 5 psum addresses: row = previous row + count + 1, lane 1
+    // continues from lane 0. An all-zero count-data pair is the SIMD pad of a
+    // column with an odd number of non-zero weights (§IV-B) and is gated.
+    wire [`DATA_W-1:0]       w_out_iact = w_o_iact;
+    wire [`ROW_W-1:0]        w_lane_base [0:`SIMD];
+
+    assign w_lane_base[0] = w_o_first ? {`ROW_W{1'b0}} : w_row_last + 1'b1;
+
+    genvar l;
+    generate
+        for (l = 0; l < `SIMD; l = l + 1) begin : g_lane
+            wire [`COUNT_W-1:0] cnt = w_data_rdata[l*`PAIR_W + `DATA_W +: `COUNT_W];
+            wire [`DATA_W-1:0]  dat = w_data_rdata[l*`PAIR_W +: `DATA_W];
+            wire [`ROW_W-1:0]   row = w_lane_base[l] + cnt;
+
+            assign w_lane_base[l+1]                 = row + 1'b1;
+            assign w_out_row[l*`ROW_W +: `ROW_W]    = row;
+            assign w_out_wght[l*`DATA_W +: `DATA_W] = dat;
+            assign w_out_gated[l]                   = (cnt == 0) && (dat == 0);
+        end
+    endgenerate
+
+    assign w_out_enable = w_o_valid;
+    assign w_idle       = !w_a_valid && !w_b_active && !w_o_valid;
+
+    // =========================================================================
+    // Stage 5 register: closes stage 5 (the psum addresses above are formed
+    // while the weight word leaves the SPad) and feeds the MAC stage.
+    // =========================================================================
     reg [`DATA_W-1:0]         s5_iact;
     reg [`SIMD*`ROW_W-1:0]    s5_row;
     reg [`SIMD*`DATA_W-1:0]   s5_wght;

@@ -82,7 +82,8 @@ NCKU 電機系大學部專題（senior project）。目標：
 
 - 已完成（PE 級，testbench 全 PASS）：
   - 5 個 spad（`spad_1r1w` / `spad_2r1w` / `spad_psum`，Fig. 17 大小）
-  - `csc_decode`（含 RING mode）、`pe_load`（iact ring port）、`pe_control`（stage 1–5，7 級 pipeline）
+  - `pe_load`（iact ring port）、`pe_control`（stage 1–5，7 級 pipeline，含 iact / weight 的 CSC column read；
+    原本的 `csc_decode` 2026-12-01 併入 `pe_control`）
   - `pe_psum`（stage 6–7 + psum in/out）、`mac_top`（介面已凍結，INT8 placeholder）
   - `pe_top`：整個 PE 只靠 port 跑 1D conv，window 滑動一次換一段（§IV-A），對 `golden/conv.py`
 - 已完成（NoC，testbench 全 PASS）：三種 mesh router（`noc_mesh_iact` / `weight` / `psum`，§III-C、Table II），單顆 router，還沒接成 mesh
@@ -153,10 +154,10 @@ rtl/
     spad_weight_addr.v      CSC address vector spad（sparse 用），spad_2r1w wrapper
     spad_psum.v             partial sum spad，2R2W（SIMD=2，Eyeriss v2 §IV-B）
     precision_packer.v      spad entry ↔ MAC operand 的 bit slicing（多精度 pack/unpack）
-    csc_decode.v            CSC 解碼：一個 request 讀一行，每拍吐一個 data word（row/data/gated）。
-                            iact（LANES=1）與 weight（LANES=2）共用；enable/ready 握手；
-                            sideband 跟著 request 帶到輸出；空行不出 beat；含 dense mode。
     pe_control.v            PE 主控。Eyeriss v2 sparse PE 是 7 級 pipeline。
+                            內含兩段 CSC column read（2026-12-01 由 csc_decode.v 併入）：
+                            iact 段（1 lane、ring）、weight 段（2 lane）；一個 request 讀一個 column，
+                            每拍吐一個 data word（row/data/gated）；空 column 不出 beat；含 dense mode。
                             做 stage 1–5，一級一拍（2026-10-14）：1 iact addr、2 iact data、
                             3 window 位置 p=k·C0U+r + weight addr、4 weight data、
                             5 psum 位址（count 累加）進 s5 暫存器 → mac_*。stage 6–7 在 pe_psum。
@@ -239,7 +240,7 @@ golden/                     Python reference models，跟 rtl 的 module 一一�
   mult_16x16_dnc.py         各 mode 的參考實作
   fp16_mult.py              完整 FP16 乘法（RNE），對照 numpy.float16
   csc_encode.py             dense tensor → CSC 格式
-  csc_decode.py             CSC → dense（驗證用）
+  csc_decode.py             CSC → dense；column_beats() 是 pe_control 的 CSC column read 參考
   precision_pack.py         多精度 pack/unpack 參考
   spad.py                   5 個 spad 的行為模型 + 產生 testbench 向量
   pe_control.py             stage 1–5 的 MAC op 序列；自我檢查 = 累加結果等於 dense window psum
@@ -322,7 +323,7 @@ cd golden && python <module>.py
 | ~~Q2-c~~ | ~~FP16 accumulator 用 FP16 還是 FP32？~~ **已定：FP16**（2026-10-13）。INT 也定為 20b。psum 16b/20b 都放得進 spad 20b | psum spad 寬度、`mac_top.v` |
 | Q3 | Precision switching 是 static per-layer 還是 dynamic per-cycle？ | PE control 複雜度、spad 寬度 |
 | Q4 | Scope fallback trigger（做不完時砍哪個） | 排程 |
-| Q5 | CSC 的 count field 在多精度下怎麼定義？ | `csc_decode.v`、spad 格式 |
+| Q5 | CSC 的 count field 在多精度下怎麼定義？ | `pe_control.v`（CSC column read）、spad 格式 |
 | Q6 | 各精度的 SIMD 寬度（INT8=2、INT4=4、INT2=8）教授是否認可？ | `mult_16x16_dnc.v` 的輸出組裝結構 |
 | Q7 | 要不要支援 asymmetric（INT4×INT8 之類）？ | MAC mode 數量 |
 | Q8 | psum spad 撐不撐得住 SIMD-8？INT2 的 8 lane 全接，還是在 PE 層限制併發 lane 數（出處：`docs/plan-v0.5.md` §6 Q8；Eyeriss v2 Fig. 18 psum SPad 佔 PE 面積 33.6%） | `spad_psum.v` port 數、`pe_psum.v` |
