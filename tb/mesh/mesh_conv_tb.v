@@ -60,7 +60,7 @@ module mesh_conv_tb;
     logic [NC*24-1:0]  listen = '0;
     logic [NC*8-1:0]   chain = '0;
     logic [NC*12-1:0]  pe_isp = '0, pe_wsp = '0, pe_sgn = '0;
-    logic [NC*60-1:0]  pe_idcw = '0, pe_c0u = '0, pe_c0s = '0;
+    logic [NC*60-1:0]  pe_c0u = '0, pe_c0s = '0;
     logic [NC*84-1:0]  pe_wdcw = '0;
     logic [NC*48-1:0]  pe_nseg = '0;
     logic [NC*72-1:0]  pe_m0 = '0;
@@ -107,7 +107,7 @@ module mesh_conv_tb;
         .oc_psum_enable(oc_psum_en), .oc_psum_ready(oc_psum_rdy), .oc_psum_data(oc_psum_data),
         .cfg_iact_mode(iact_mode), .cfg_weight_mode(wght_mode), .cfg_psum_mode(psum_mode),
         .cfg_iact_listen(listen), .cfg_chain_len(chain),
-        .cfg_pe_iact_sparse(pe_isp), .cfg_pe_i_dcw(pe_idcw), .cfg_pe_wght_sparse(pe_wsp),
+        .cfg_pe_iact_sparse(pe_isp), .cfg_pe_wght_sparse(pe_wsp),
         .cfg_pe_w_dcw(pe_wdcw), .cfg_pe_c0u(pe_c0u), .cfg_pe_c0s(pe_c0s), .cfg_pe_n_seg(pe_nseg),
         .cfg_pe_m0(pe_m0), .cfg_pe_mode(pe_mode), .cfg_pe_iact_signed(pe_sgn));
 
@@ -306,9 +306,11 @@ module mesh_conv_tb;
         for (p = 0; p < 12; p = p + 1) begin r = $fscanf(fd, " %h", v); listen[k*24 + p*2 +: 2] = v[1:0]; end
         for (p = 0; p < 4; p = p + 1)  begin r = $fscanf(fd, " %h", v); chain[k*8 + p*2 +: 2] = v[1:0]; end
         used_rows[k] = R;  do_bias[k] = db;  psum_rd[k] = prd;  psum_wr[k] = pwr;
+        // dense iacts: words per segment come from cfg_c0u (vector field i_dcw must match)
+        if (!isp[0] && idcw != c0u) fail($sformatf("cluster %0d: dense i_dcw %0d != c0u %0d", k, idcw, c0u));
         for (p = 0; p < 12; p = p + 1) begin
             pe_isp[k*12 + p] = isp[0];  pe_wsp[k*12 + p] = wsp[0];  pe_sgn[k*12 + p] = sgn[0];
-            pe_idcw[k*60 + p*5 +: 5] = idcw[4:0];  pe_wdcw[k*84 + p*7 +: 7] = wdcw[6:0];
+            pe_wdcw[k*84 + p*7 +: 7] = wdcw[6:0];
             pe_c0u[k*60 + p*5 +: 5] = c0u[4:0];    pe_c0s[k*60 + p*5 +: 5] = c0s[4:0];
             pe_nseg[k*48 + p*4 +: 4] = nseg[3:0];  pe_m0[k*72 + p*6 +: 6] = M[5:0];
             pe_mode[k*24 + p*2 +: 2] = `MODE_INT8;

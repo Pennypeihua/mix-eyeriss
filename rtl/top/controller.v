@@ -17,10 +17,12 @@
 // Simulation only: sim_cmd_error flags scan_en while a layer runs, and a start
 // while cmd_sh still holds X (never fully shifted in).
 //
-//   bit 0..58   layer (G_W = 59):
-//     [0] iact_sparse  [5:1] i_dcw  [6] wght_sparse  [13:7] w_dcw  [18:14] c0u
-//     [23:19] c0s  [27:24] n_seg  [33:28] m0  [35:34] mode  [36] iact_signed
-//     [40:37] P  [48:41] T  [57:49] W  [58] bias_en
+//   bit 0..53   layer (G_W = 54):
+//     [0] iact_sparse  [1] wght_sparse  [8:2] w_dcw  [13:9] c0u
+//     [18:14] c0s  [22:19] n_seg  [28:23] m0  [30:29] mode  [31] iact_signed
+//     [35:32] P  [43:36] T  [52:44] W  [53] bias_en
+//     (dense iacts: c0u is also the words per segment; no separate field,
+//     2026-12-02)
 //   cluster k at G_W + k*C_W (C_W = 37):
 //     [23:0] listen (2b per PE)  [29:24] iact mode (2b per plane)
 //     [32:30] weight mode (1b per plane)  [34:33] chain length  [36:35] role
@@ -57,7 +59,7 @@ module controller #(
     parameter PASS_W = 4,
     parameter T_W    = 8,
     parameter W_W    = 9,
-    parameter G_W    = 59,
+    parameter G_W    = 54,
     parameter C_W    = 37,
     parameter CMD_W  = G_W + NC * C_W
 ) (
@@ -96,7 +98,6 @@ module controller #(
     output wire [NC*24-1:0]         cfg_iact_listen,
     output wire [NC*8-1:0]          cfg_chain_len,
     output wire [NC*12-1:0]         cfg_pe_iact_sparse,
-    output wire [NC*60-1:0]         cfg_pe_i_dcw,
     output wire [NC*12-1:0]         cfg_pe_wght_sparse,
     output wire [NC*84-1:0]         cfg_pe_w_dcw,
     output wire [NC*60-1:0]         cfg_pe_c0u,
@@ -118,19 +119,18 @@ module controller #(
     end
 
     wire              g_isp  = cmd[0];
-    wire [4:0]        g_idcw = cmd[5:1];
-    wire              g_wsp  = cmd[6];
-    wire [6:0]        g_wdcw = cmd[13:7];
-    wire [4:0]        g_c0u  = cmd[18:14];
-    wire [4:0]        g_c0s  = cmd[23:19];
-    wire [3:0]        g_nseg = cmd[27:24];
-    wire [5:0]        g_m0   = cmd[33:28];
-    wire [1:0]        g_mode = cmd[35:34];
-    wire              g_sgn  = cmd[36];
-    wire [PASS_W-1:0] g_P    = cmd[37 +: PASS_W];
-    wire [T_W-1:0]    g_T    = cmd[41 +: T_W];
-    wire [W_W-1:0]    g_W    = cmd[49 +: W_W];
-    wire              g_bias = cmd[58];
+    wire              g_wsp  = cmd[1];
+    wire [6:0]        g_wdcw = cmd[8:2];
+    wire [4:0]        g_c0u  = cmd[13:9];
+    wire [4:0]        g_c0s  = cmd[18:14];
+    wire [3:0]        g_nseg = cmd[22:19];
+    wire [5:0]        g_m0   = cmd[28:23];
+    wire [1:0]        g_mode = cmd[30:29];
+    wire              g_sgn  = cmd[31];
+    wire [PASS_W-1:0] g_P    = cmd[32 +: PASS_W];
+    wire [T_W-1:0]    g_T    = cmd[36 +: T_W];
+    wire [W_W-1:0]    g_W    = cmd[44 +: W_W];
+    wire              g_bias = cmd[53];
 
     localparam R_ALONE = 2'd0, R_START = 2'd1, R_MID = 2'd2, R_END = 2'd3;
 
@@ -227,7 +227,6 @@ module controller #(
             end
             for (p = 0; p < 12; p = p + 1) begin : g_pe
                 assign cfg_pe_iact_sparse[k*12 + p]     = g_isp;
-                assign cfg_pe_i_dcw[(k*12 + p)*5 +: 5]  = g_idcw;
                 assign cfg_pe_wght_sparse[k*12 + p]     = g_wsp;
                 assign cfg_pe_w_dcw[(k*12 + p)*7 +: 7]  = g_wdcw;
                 assign cfg_pe_c0u[(k*12 + p)*5 +: 5]    = g_c0u;

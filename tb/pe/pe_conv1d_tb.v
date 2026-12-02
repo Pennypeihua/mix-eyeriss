@@ -31,7 +31,6 @@ module pe_conv1d_tb;
 
     // config
     logic       iact_sparse_en, wght_sparse_en;
-    logic [4:0] cfg_i_dense_col_words;
     // a full-reload image = a sliding-window buffer with head 0 (pe_control's sw_* inputs)
     logic [3:0] sw_head = 4'd0, sw_newest, sw_tail, sw_dense_base = 4'd0;
     logic [8:0] sw_full;
@@ -240,7 +239,7 @@ module pe_conv1d_tb;
         {ia_we, id_we, wa_we, wd_we} = 0;
         win_enable = 0; mac_ready = 1;
         {iact_sparse_en, wght_sparse_en} = 2'b11;
-        {sw_newest, sw_tail, sw_full, cfg_i_dense_col_words, wpkt_n_cols, wpkt_n_words,
+        {sw_newest, sw_tail, sw_full, wpkt_n_cols, wpkt_n_words,
          cfg_w_dense_col_words, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
@@ -274,7 +273,11 @@ module pe_conv1d_tb;
                     sw_newest = w_inc - 1; sw_tail = w_ifill % 16;
                     sw_full = 0;
                     if (w_isp && w_inc > 0 && w_ifill - q_ia[w_inc - 1] == 16) sw_full[w_inc - 1] = 1'b1;
-                    cfg_i_dense_col_words = w_idcw;
+                    // dense iacts: words per segment come from cfg_c0u (vector field i_dcw must match)
+                    if (!w_isp && w_idcw != c_c0u) begin
+                        $display("ERROR window %0d: dense i_dcw %0d != c0u %0d", n_win, w_idcw, c_c0u);
+                        n_err = n_err + 1;
+                    end
                     mode = n_win % 2;
                     run_window();
                     n_win = n_win + 1;

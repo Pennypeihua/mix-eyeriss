@@ -55,10 +55,9 @@ module pe_top (
 
     // ---- per-layer config (stable from window start to win_done)
     input  wire                        iact_sparse_en,         // 1: iacts in CSC, 0: dense
-    input  wire [4:0]                  cfg_i_dense_col_words,  // iact dense: words per segment (C0U)
     input  wire                        wght_sparse_en,         // 1: weights in CSC, 0: dense
     input  wire [6:0]                  cfg_w_dense_col_words,  // weight dense: words per weight column
-    input  wire [4:0]                  cfg_c0u,                // C0 x U: iacts per segment
+    input  wire [4:0]                  cfg_c0u,                // C0 x U: iacts per segment; dense: also words per segment
     input  wire [4:0]                  cfg_c0s,                // C0 x S: iacts per window
     input  wire [3:0]                  cfg_n_seg,              // segments per window, ceil(S/U)
     input  wire [5:0]                  cfg_m0,                 // M0: output channels = psums (1 .. 32)
@@ -185,7 +184,7 @@ module pe_top (
     pe_load #(.IACT(1), .FIFO_DEPTH(2)) u_iact_in (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(iact_sparse_en), .en(load_en), .clear(1'b0),
-        .drop(pc_win_done), .cfg_n_seg(cfg_n_seg), .cfg_dense_seg_words(cfg_i_dense_col_words),
+        .drop(pc_win_done), .cfg_n_seg(cfg_n_seg), .cfg_c0u(cfg_c0u),
         .in_enable(iact_in_enable), .in_ready(iact_in_ready), .in_data(iact_in_data),
         .addr_we(i_addr_we), .addr_waddr(i_addr_waddr), .addr_wdata(i_addr_wdata),
         .data_we(i_data_we), .data_waddr(i_data_waddr), .data_wdata(i_data_wdata),
@@ -197,7 +196,7 @@ module pe_top (
     pe_load #(.IACT(0), .FIFO_DEPTH(2)) u_wght_in (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(wght_sparse_en), .en(load_en), .clear(1'b0),
-        .drop(1'b0), .cfg_n_seg(4'd0), .cfg_dense_seg_words(5'd0),
+        .drop(1'b0), .cfg_n_seg(4'd0), .cfg_c0u(5'd0),
         .in_enable(wght_in_enable), .in_ready(wght_in_ready), .in_data(wght_in_data),
         .addr_we(w_addr_we), .addr_waddr(w_addr_waddr), .addr_wdata(w_addr_wdata),
         .data_we(w_data_we), .data_waddr(w_data_waddr), .data_wdata(w_data_wdata),
@@ -238,7 +237,6 @@ module pe_top (
         .clk(clk), .rst_n(rst_n),
         .iact_sparse_en(iact_sparse_en),
         .sw_head(sw_head), .sw_newest(sw_newest), .sw_tail(sw_tail), .sw_full(sw_full), .sw_dense_base(sw_dense_base),
-        .cfg_i_dense_col_words(cfg_i_dense_col_words),
         .wght_sparse_en(wght_sparse_en), .wpkt_n_cols(w_n_cols), .wpkt_n_words(w_n_words),
         .cfg_w_dense_col_words(cfg_w_dense_col_words),
         .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_seg(cfg_n_seg),

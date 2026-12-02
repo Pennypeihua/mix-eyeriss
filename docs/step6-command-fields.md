@@ -64,7 +64,7 @@ B19 的硬體有 iact bypass（§II：iact 可以不經 GLB，直接從 off-chip
 
 | 欄位 | RTL 裡的份數 | PE 之間不同？ | cluster 之間不同？ | cluster 內不同？（bank / plane / column） | pass 之間不同？ |
 |---|---|---|---|---|---|
-| iact_sparse、i_dcw、wght_sparse、w_dcw、c0u、c0s、n_seg、m0、mode、iact_signed（PE cfg，共 37b） | 每顆 PE | 否 | 否 | — | 否 |
+| iact_sparse、wght_sparse、w_dcw、c0u、c0s、n_seg、m0、mode、iact_signed（PE cfg，共 32b；2026-12-02 拿掉 i_dcw，dense iact 每段 word 數直接用 c0u） | 每顆 PE | 否 | 否 | — | 否 |
 | listen（2b） | 每顆 PE | **是** | 是（只有 8×2 的 R=11 鏈） | — | 否 |
 | chain 鏈長（2b） | 每個 PE column | — | 是（只有 R=11 鏈：3/3/3/2） | 否（4 個 column 都一樣） | 否 |
 | iact router mode（2b） | 每個 router | — | 否 | **是**（8c、8e、9c 的 3 個 plane 不同） | 否 |
@@ -86,8 +86,8 @@ B19 的硬體有 iact bypass（§II：iact 可以不經 GLB，直接從 off-chip
 
 ## 2. 共用規則（第 2 項審查後，2026-11-15）
 
-**整層一份（59b）：**
-- PE cfg 37b
+**整層一份（54b；2026-12-02 前是 59b，含 5b 的 i_dcw）：**
+- PE cfg 32b
 - P：4b，暫定
 - T（沿 M 切的 tile 數）：8b，暫定
 - W（psum 區段長度）：9b，暫定
@@ -145,12 +145,12 @@ scan chain 每個 bit 是一個 FF，所以 command 的 bit 數就是 FF 數。�
 
 | | 1 個 cluster | 8×2（16 個 cluster） |
 |---|---|---|
-| 攤平版：每個 RTL cfg port 一份（每個 cluster 1,024b）+ 每個 bank 的輸出 word 數 + T、P | 1,024 + 36 + 12 = **1,072** | 16 × 1,060 + 12 = **16,972** |
-| 共用版 | 59 + 37 = **96** | 59 + 16 × 37 = **651** |
+| 攤平版：每個 RTL cfg port 一份（每個 cluster 964b）+ 每個 bank 的輸出 word 數 + T、P | 964 + 36 + 12 = **1,012** | 16 × 1,000 + 12 = **16,012** |
+| 共用版 | 54 + 37 = **91** | 54 + 16 × 37 = **646** |
 
 因為 iact 長度改由資料流帶，兩種版本的 bit 數都跟 P 無關。
 
-選了 (a)，T 已經在整層的 59b 裡，不用再加欄位。2×1 / 1×2 是 133b。
+選了 (a)，T 已經在整層的 54b 裡，不用再加欄位。2×1 / 1×2 是 128b。
 
 ## 4. 已決定（2026-11-15）
 

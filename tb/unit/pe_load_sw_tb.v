@@ -23,7 +23,7 @@ module pe_load_sw_tb;
 
     logic        sparse_en, en, clear, drop;
     logic [3:0]  cfg_n_seg;
-    logic [4:0]  cfg_dense_seg_words;
+    logic [4:0]  cfg_c0u;
     logic        in_enable, in_ready;
     logic [23:0] in_data;
     logic        addr_we, data_we;
@@ -147,7 +147,7 @@ module pe_load_sw_tb;
     initial begin
         n_rows = 0; n_events = 0; n_err = 0; n_writes = 0; n_late = 0; n_early_viol = 0;
         in_enable = 0; in_data = 0; clear = 0; drop = 0; sparse_en = 1; en = 1;
-        cfg_n_seg = 1; cfg_dense_seg_words = 1;
+        cfg_n_seg = 1; cfg_c0u = 1;
 
         if (!$value$plusargs("vec=%s", vec_file))
             vec_file = "build/pe_load_sw_vectors.hex";
@@ -163,7 +163,7 @@ module pe_load_sw_tb;
             r = $fscanf(fd, " %c %h %h %h %h", tag, c_dense, c_dcw, c_nseg, c_nev);
             if (r == 5 && tag == "S") begin
                 wait_idle();
-                sparse_en = !c_dense; cfg_dense_seg_words = c_dcw; cfg_n_seg = c_nseg;
+                sparse_en = !c_dense; cfg_c0u = c_dcw; cfg_n_seg = c_nseg;
                 ev = 0;
                 while (ev < c_nev) begin
                     r = $fscanf(fd, " %c", tag);

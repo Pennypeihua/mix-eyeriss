@@ -31,7 +31,6 @@ module pe_control_tb;
 
     // config
     logic       iact_sparse_en, wght_sparse_en;
-    logic [4:0] cfg_i_dense_col_words;
     // iact sliding-window state (pe_control's sw_* inputs), set per case from the vectors
     logic [3:0] sw_head, sw_newest, sw_tail, sw_dense_base;
     logic [8:0] sw_full;
@@ -222,7 +221,7 @@ module pe_control_tb;
         {ia_we, id_we, wa_we, wd_we} = 0;
         win_enable = 0; mac_ready = 1;
         {iact_sparse_en, wght_sparse_en} = 2'b11;
-        {sw_head, sw_newest, sw_tail, sw_dense_base, sw_full, cfg_i_dense_col_words, wpkt_n_cols, wpkt_n_words,
+        {sw_head, sw_newest, sw_tail, sw_dense_base, sw_full, wpkt_n_cols, wpkt_n_words,
          cfg_w_dense_col_words, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
@@ -247,7 +246,11 @@ module pe_control_tb;
                 iact_sparse_en = c_isp;
                 sw_head = c_head; sw_newest = c_newest; sw_tail = c_tail;
                 sw_full = c_full; sw_dense_base = c_dbase;
-                cfg_i_dense_col_words = c_idcw;
+                // dense iacts: words per segment come from cfg_c0u (vector field i_dcw must match)
+                if (!c_isp && c_idcw != c_c0u) begin
+                    $display("ERROR case %0d: dense i_dcw %0d != c0u %0d", n_cases, c_idcw, c_c0u);
+                    n_err = n_err + 1;
+                end
                 wght_sparse_en = c_wsp; wpkt_n_cols = c_wnc; wpkt_n_words = c_wfill;
                 cfg_w_dense_col_words = c_wdcw;
                 cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_seg = c_nseg;

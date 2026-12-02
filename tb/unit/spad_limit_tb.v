@@ -19,14 +19,14 @@ module spad_limit_tb;
     // ------------------------------------------------------------ iact port
     logic        sparse_en = 1'b1, drop = 1'b0;
     logic [3:0]  cfg_n_seg = 4'd9;
-    logic [4:0]  cfg_dense_seg_words = 5'd0;
+    logic [4:0]  cfg_c0u = 5'd0;
     logic        i_enable = 1'b0;
     wire         i_ready;
     logic [23:0] i_data = '0;
 
     pe_load #(.IACT(1)) u_iact (
         .clk(clk), .rst_n(rst_n), .sparse_en(sparse_en), .en(1'b1), .clear(1'b0), .drop(drop),
-        .cfg_n_seg(cfg_n_seg), .cfg_dense_seg_words(cfg_dense_seg_words),
+        .cfg_n_seg(cfg_n_seg), .cfg_c0u(cfg_c0u),
         .in_enable(i_enable), .in_ready(i_ready), .in_data(i_data),
         .addr_we(), .addr_waddr(), .addr_wdata(), .data_we(), .data_waddr(), .data_wdata(),
         .n_cols(), .n_words(), .loaded(), .load_idle(), .pkt_done(),
@@ -40,7 +40,7 @@ module spad_limit_tb;
 
     pe_load #(.IACT(0)) u_wght (
         .clk(clk), .rst_n(rst_n), .sparse_en(w_sparse), .en(1'b1), .clear(1'b0), .drop(1'b0),
-        .cfg_n_seg(4'd0), .cfg_dense_seg_words(5'd0),
+        .cfg_n_seg(4'd0), .cfg_c0u(5'd0),
         .in_enable(w_enable), .in_ready(w_ready), .in_data(w_data),
         .addr_we(), .addr_waddr(), .addr_wdata(), .data_we(), .data_waddr(), .data_wdata(),
         .n_cols(), .n_words(), .loaded(), .load_idle(), .pkt_done(),
@@ -190,7 +190,7 @@ module spad_limit_tb;
         expect_flag("iact data, 16 words, reset, 16 words", u_iact.sim_limit_error, 1'b0);
         restart();
         sparse_en = 1'b0;
-        cfg_dense_seg_words   = 5'd12;
+        cfg_c0u   = 5'd12;
         iact_dense(1, 12, 1'b1);
         expect_flag("iact data, dense 12 words", u_iact.sim_limit_error, 1'b0);
         iact_dense(1, 12, 1'b0);

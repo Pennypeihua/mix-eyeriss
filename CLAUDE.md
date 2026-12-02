@@ -201,7 +201,7 @@ rtl/
     dma_engine.v            DDR ↔ GLB 搬運（Phase 5）
   top/
     mesh_top.v              ROWS×COLS 個 cluster 接成 mesh（N/S/H，psum 只有北到南），邊界 ready 接 1（B35）
-    controller.v            Step 6 controller：scan chain 載入 command（整層 59b + 每個 cluster 37b，B42），
+    controller.v            Step 6 controller：scan chain 載入 command（整層 54b + 每個 cluster 37b，B42），
                             固定順序 FSM：每個 tile bias run，每趟 weight（weight_req 向 off-chip 要一趟，B45）→ iact 寫入 → 計算；
                             由鏈上角色（B43）推 psum mode / bias / 讀 psum / 輸出數，數每個 bank 的輸出
     eyeriss_top.v           controller + mesh_top（LEN_HDR = 1、WGT_REQ = 1），off-chip 資料流由外面送

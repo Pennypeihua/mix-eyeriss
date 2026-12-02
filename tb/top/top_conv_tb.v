@@ -40,7 +40,7 @@
 
 module top_conv_tb;
 
-    localparam NC = `ROWS * `COLS, NI = 10, MAX = 1024, CMD_W = 59 + NC * 37;
+    localparam NC = `ROWS * `COLS, NI = 10, MAX = 1024, CMD_W = 54 + NC * 37;
 
     logic clk = 1'b0, rst_n = 1'b0;
     always #5 clk = ~clk;

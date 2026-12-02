@@ -53,7 +53,7 @@ module pe_load_tb;
     logic                loaded, load_idle, pkt_done;
     logic                drop = 1'b0;
     logic [3:0]          cfg_n_seg = 4'd1;
-    logic [4:0]          cfg_dense_seg_words = 5'd1;
+    logic [4:0]          cfg_c0u = 5'd1;
     logic [3:0]          sw_head, sw_newest, sw_tail, sw_live, sw_dense_base;
     logic [8:0]          sw_full;
 

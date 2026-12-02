@@ -70,10 +70,9 @@ module pe_control (
 
     // ---- per-layer config (stable from win start to win_done)
     input  wire                        iact_sparse_en,         // 1: iacts in CSC format, 0: dense (§IV-A end)
-    input  wire [4:0]                  cfg_i_dense_col_words,  // dense iacts: words per segment (C0U)
     input  wire                        wght_sparse_en,         // 1: weights in CSC format, 0: dense
     input  wire [6:0]                  cfg_w_dense_col_words,  // dense weights: words per column, ceil(M0 / 2)
-    input  wire [4:0]                  cfg_c0u,                // iacts per segment (C0 x U)
+    input  wire [4:0]                  cfg_c0u,                // iacts per segment (C0 x U); dense: also words per segment
     input  wire [4:0]                  cfg_c0s,                // iacts per window (C0 x S)
     input  wire [3:0]                  cfg_n_seg,              // segments per window, ceil(C0S / C0U)
 
@@ -179,7 +178,7 @@ module pe_control (
     // segment ends at the buffer tail sw_tail), next address index, dense start word
     wire       i_req_has_next = seg_idx != sw_newest;
     wire [3:0] i_next_idx     = (seg_idx == 4'd8) ? 4'd0 : seg_idx + 1'b1;
-    wire [4:0] i_req_dense_start   = 5'((sw_dense_base + next_seg * cfg_i_dense_col_words) % 16);
+    wire [4:0] i_req_dense_start   = 5'((sw_dense_base + next_seg * cfg_c0u) % 16);
 
     // ---- sub-stage A, address SPad reads (sparse only)
     wire i_a_take;                      // sub-stage B takes A this cycle
@@ -217,9 +216,9 @@ module pe_control (
     // mod 16; a full segment (sw_full) with length 0 holds 16 words.
     wire [4:0] i_a_start = iact_sparse_en ? 5'(i_addr_rdata0) : i_a_dense_start;
     wire [4:0] i_a_end   = iact_sparse_en ? (i_a_has_next ? 5'(i_addr_rdata1) : 5'(sw_tail))
-                                          : i_a_dense_start + cfg_i_dense_col_words;
+                                          : i_a_dense_start + cfg_c0u;
     wire [4:0] i_a_diff  = 5'((i_a_end - i_a_start) % 16);
-    wire [4:0] i_a_words   = !iact_sparse_en              ? cfg_i_dense_col_words
+    wire [4:0] i_a_words   = !iact_sparse_en              ? cfg_c0u
                          : (i_a_full && i_a_diff == 0)  ? 5'd16
                          : i_a_diff;
 

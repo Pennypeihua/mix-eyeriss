@@ -101,7 +101,6 @@ module cluster_top #(
 
     // per-PE config, PE p at [p*w +: w]
     input  wire [11:0]          cfg_pe_iact_sparse,
-    input  wire [12*5-1:0]      cfg_pe_i_dcw,
     input  wire [11:0]          cfg_pe_wght_sparse,
     input  wire [12*7-1:0]      cfg_pe_w_dcw,
     input  wire [12*5-1:0]      cfg_pe_c0u,
@@ -231,7 +230,7 @@ module cluster_top #(
                 localparam p = i * 4 + j;
                 pe_top u_pe (
                     .clk(clk), .rst_n(rst_n),
-                    .iact_sparse_en(cfg_pe_iact_sparse[p]), .cfg_i_dense_col_words(cfg_pe_i_dcw[p*5 +: 5]),
+                    .iact_sparse_en(cfg_pe_iact_sparse[p]),
                     .wght_sparse_en(cfg_pe_wght_sparse[p]), .cfg_w_dense_col_words(cfg_pe_w_dcw[p*7 +: 7]),
                     .cfg_c0u(cfg_pe_c0u[p*5 +: 5]), .cfg_c0s(cfg_pe_c0s[p*5 +: 5]),
                     .cfg_n_seg(cfg_pe_n_seg[p*4 +: 4]), .cfg_m0(cfg_pe_m0[p*6 +: 6]),

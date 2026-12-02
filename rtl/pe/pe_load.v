@@ -56,7 +56,7 @@
 // Compile with -DSPAD_LIMIT_TEST to keep running and read the flag.
 //
 // IACT = 0 -- weight: a new header is taken whenever en; `loaded` drops until
-// the new packet is complete. drop / cfg_n_seg / cfg_dense_seg_words / sw_* unused.
+// the new packet is complete. drop / cfg_n_seg / cfg_c0u / sw_* unused.
 //
 // Reference: golden/pe_load.py
 // -----------------------------------------------------------------------------
@@ -82,7 +82,7 @@ module pe_load #(
     input  wire                 clear,                  // loaded <= 0; tied 0 in pe_top, pulsed by pe_load_tb
     input  wire                 drop,                   // iact: window computed, free the oldest segment
     input  wire [3:0]           cfg_n_seg,              // iact: segments per window, ceil(S/U)
-    input  wire [4:0]           cfg_dense_seg_words,    // iact dense: words per segment (C0U)
+    input  wire [4:0]           cfg_c0u,                // iact: C0 x U; dense: words per segment (<= 16)
 
     // ---- input port (Table II: 24b, enable/ready)
     input  wire                 in_enable,              // in_data valid
@@ -296,7 +296,7 @@ module pe_load #(
                 end else if (drop) begin
                     sw_head <= (sw_head == ADDR_DEPTH - 1) ? 4'd0 : sw_head + 1'b1;
                     sw_live <= sw_live - 1'b1;
-                    if (!sparse_en) sw_dense_base <= sw_dense_base + cfg_dense_seg_words[3:0];
+                    if (!sparse_en) sw_dense_base <= sw_dense_base + cfg_c0u[3:0];
                 end
                 if (do_addr)
                     sw_full[addr_wr_idx] <= 1'b0;
@@ -316,7 +316,7 @@ module pe_load #(
     reg        sim_limit_error = 1'b0;
     reg  [4:0] sim_len [0:ADDR_DEPTH-1];     // words of each segment
     integer    sim_total = 0;           // words in the buffer
-    wire [4:0] sim_drop_len = sparse_en ? sim_len[sw_head] : cfg_dense_seg_words;
+    wire [4:0] sim_drop_len = sparse_en ? sim_len[sw_head] : cfg_c0u;
     integer    sim_before, sim_next;
 
     // weight: columns / words of one packet; iact: segments / words in the

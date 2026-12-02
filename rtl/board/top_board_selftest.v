@@ -36,7 +36,7 @@ module top_board_selftest #(
     output reg  [2:0]  layer
 );
 
-    localparam NI = 10, NO = 4, NW = 3, AW = 9, CW = 6, CMD_W = 96;
+    localparam NI = 10, NO = 4, NW = 3, AW = 9, CW = 6, CMD_W = 91;
 
     // ------------------------------------------------------------------- ROM
     wire [2:0]          n_layers_m1;
