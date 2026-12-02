@@ -19,26 +19,33 @@
 // -----------------------------------------------------------------------------
 
 module spad_psum #(
-    parameter DEPTH = 32,
-    parameter WIDTH = 20,
-    parameter AW    = $clog2(DEPTH)
+    parameter DEPTH = 32,                   // psum entries = max output channels M0 (§IV-A)
+    parameter WIDTH = 20,                   // psum width (Table IV: 20b fixed-point)
+    parameter AW    = $clog2(DEPTH)         // address width
 ) (
-    input  wire             clk,
-    input  wire             we0,
-    input  wire [AW-1:0]    waddr0,
-    input  wire [WIDTH-1:0] wdata0,
-    input  wire             we1,
-    input  wire [AW-1:0]    waddr1,
-    input  wire [WIDTH-1:0] wdata1,
-    input  wire             re0,
-    input  wire [AW-1:0]    raddr0,
-    output reg  [WIDTH-1:0] rdata0,
-    input  wire             re1,
-    input  wire [AW-1:0]    raddr1,
-    output reg  [WIDTH-1:0] rdata1
+    input  wire             clk,            // PE clock
+    // ---- write port 0 (SIMD lane 0)
+    input  wire             we0,            // write enable
+    input  wire [AW-1:0]    waddr0,         // write address (output channel)
+    input  wire [WIDTH-1:0] wdata0,         // write data (updated psum)
+    // ---- write port 1 (SIMD lane 1)
+    input  wire             we1,            // write enable
+    input  wire [AW-1:0]    waddr1,         // write address (output channel)
+    input  wire [WIDTH-1:0] wdata1,         // write data (updated psum)
+    // ---- read port 0 (SIMD lane 0)
+    input  wire             re0,            // read enable (0: rdata0 holds)
+    input  wire [AW-1:0]    raddr0,         // read address
+    output reg  [WIDTH-1:0] rdata0,         // read data, valid one cycle after re0
+    // ---- read port 1 (SIMD lane 1)
+    input  wire             re1,            // read enable (0: rdata1 holds)
+    input  wire [AW-1:0]    raddr1,         // read address
+    output reg  [WIDTH-1:0] rdata1          // read data, valid one cycle after re1
 );
+    // storage array (no reset)
     reg [WIDTH-1:0] mem [0:DEPTH-1];
 
+    // two synchronous reads, two writes, read-first; write port 1 is last,
+    // so it wins on a (illegal) same-address double write
     always @(posedge clk) begin
         if (re0) rdata0       <= mem[raddr0];
         if (re1) rdata1       <= mem[raddr1];

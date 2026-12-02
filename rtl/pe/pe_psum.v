@@ -44,54 +44,58 @@
 `include "defines.vh"
 
 module pe_psum (
-    input  wire                         clk,
-    input  wire                         rst_n,
+    input  wire                         clk,           // PE clock
+    input  wire                         rst_n,         // synchronous reset, active low
 
+    // ---- configuration
     input  wire [5:0]                   cfg_m0,        // 1 .. 32
     input  wire [1:0]                   cfg_mode,      // `MODE_*, to mac_top
     input  wire                         iact_signed,   // weight is always signed
 
     input  wire                         win_clear,     // pulse: new window
 
-    // MAC beats from stage 5 (always accepted)
-    input  wire                         in_valid,
-    input  wire [`DATA_W-1:0]           in_iact,
-    input  wire [`SIMD*`ROW_W-1:0]      in_row,
-    input  wire [`SIMD*`DATA_W-1:0]     in_wght,
-    input  wire [`SIMD-1:0]             in_gated,
+    // ---- MAC beats from stage 5 (pe_control, always accepted)
+    input  wire                         in_valid,      // a beat this cycle
+    input  wire [`DATA_W-1:0]           in_iact,       // iact value (shared by both lanes)
+    input  wire [`SIMD*`ROW_W-1:0]      in_row,        // per lane: psum address (output channel)
+    input  wire [`SIMD*`DATA_W-1:0]     in_wght,       // per lane: weight value
+    input  wire [`SIMD-1:0]             in_gated,      // per lane: zero pad weight, no psum access (§IV-B)
     output wire                         busy,          // beats still in stage 6/7
 
-    // psum SPad (2R2W)
-    output wire                         ps_re0,
-    output wire [4:0]                   ps_raddr0,
-    input  wire [`PSUM_W-1:0]           ps_rdata0,
-    output wire                         ps_re1,
-    output wire [4:0]                   ps_raddr1,
-    input  wire [`PSUM_W-1:0]           ps_rdata1,
-    output wire                         ps_we0,
-    output wire [4:0]                   ps_waddr0,
-    output wire [`PSUM_W-1:0]           ps_wdata0,
-    output wire                         ps_we1,
-    output wire [4:0]                   ps_waddr1,
-    output wire [`PSUM_W-1:0]           ps_wdata1,
+    // ---- psum SPad (2R2W, spad_psum); port 0 = lane 0 / even row, port 1 = lane 1 / odd row
+    output wire                         ps_re0,        // read enable
+    output wire [4:0]                   ps_raddr0,     // read address
+    input  wire [`PSUM_W-1:0]           ps_rdata0,     // read data (one cycle later)
+    output wire                         ps_re1,        // read enable
+    output wire [4:0]                   ps_raddr1,     // read address
+    input  wire [`PSUM_W-1:0]           ps_rdata1,     // read data (one cycle later)
+    output wire                         ps_we0,        // write enable
+    output wire [4:0]                   ps_waddr0,     // write address
+    output wire [`PSUM_W-1:0]           ps_wdata0,     // updated psum
+    output wire                         ps_we1,        // write enable
+    output wire [4:0]                   ps_waddr1,     // write address
+    output wire [`PSUM_W-1:0]           ps_wdata1,     // updated psum
 
-    // output phase
+    // ---- output phase (psum in from the PE below, psum out to the PE above, §III-C-3)
     input  wire                         out_start,     // pulse, only when !busy
     output reg                          out_done,      // pulse after the last transfer
-    input  wire                         psum_in_enable,
-    output wire                         psum_in_ready,
-    input  wire [`SIMD*`PSUM_W-1:0]     psum_in_data,
-    output wire                         psum_out_enable,
-    input  wire                         psum_out_ready,
-    output wire [`SIMD*`PSUM_W-1:0]     psum_out_data,
-    output wire                         psum_out_last
+    input  wire                         psum_in_enable,    // psum_in_data valid
+    output wire                         psum_in_ready,     // psum_in_data taken this cycle
+    input  wire [`SIMD*`PSUM_W-1:0]     psum_in_data,      // two psums from the PE below
+    output wire                         psum_out_enable,   // psum_out_data valid
+    input  wire                         psum_out_ready,    // receiver takes psum_out_data
+    output wire [`SIMD*`PSUM_W-1:0]     psum_out_data,     // two psums: local + psum_in
+    output wire                         psum_out_last      // last transfer of the window
 );
 
+    // lanes, psum width, row field width
     localparam L = `SIMD, PW = `PSUM_W, RW = `ROW_W;
 
+    // one bit per psum SPad row: written in this window (0 -> row reads as 0)
     reg [`PSUM_DEPTH-1:0] row_valid;            // written in this window
 
     // ------------------------------------------------------- stage 6
+    // read psum[row] for every lane that is not gated
     wire          cmp_rd_en [0:L-1];                 // compute-phase read enable
     genvar l;
     generate
@@ -101,8 +105,9 @@ module pe_psum (
     endgenerate
 
     // ------------------------------------------------------- stage 7
-    reg            s7_valid;
-    reg [4:0]      s7_row  [0:L-1];
+    // the beat one cycle later: its psum SPad read data is now valid
+    reg            s7_valid;                    // a beat is in stage 7
+    reg [4:0]      s7_row  [0:L-1];             // lane's psum address
     reg            s7_upd [0:L-1];             // lane updates a psum
 
     // writes of the previous cycle (forwarding source)
@@ -110,10 +115,14 @@ module pe_psum (
     reg [4:0]      prev_wr_row   [0:L-1];
     reg [PW-1:0]   prev_wr_data  [0:L-1];
 
+    // SPad read data as an array indexed by lane
     wire [PW-1:0]  ps_rdata [0:L-1];
     assign ps_rdata[0] = ps_rdata0;
     assign ps_rdata[1] = ps_rdata1;
 
+    // old psum of each lane: a write of the previous cycle to the same row
+    // (either lane) wins over the SPad data; a row not written in this
+    // window is 0
     wire [PW-1:0]  old_val [0:L-1];
     wire [PW-1:0]  new_val [0:L-1];
     generate
@@ -127,6 +136,7 @@ module pe_psum (
         end
     endgenerate
 
+    // stage 7 registers, forwarding registers and per-row valid bits
     integer i;
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -150,8 +160,10 @@ module pe_psum (
         end
     end
 
+    // beats still in stage 6 or 7
     assign busy = in_valid || s7_valid;
 
+    // write the updated psums back (stage 7)
     assign ps_we0    = s7_valid && s7_upd[0];
     assign ps_waddr0 = s7_row[0];
     assign ps_wdata0 = new_val[0];
@@ -160,15 +172,18 @@ module pe_psum (
     assign ps_wdata1 = new_val[1];
 
     // ------------------------------------------------------- output phase
-    reg        out_active;
+    // read rows 2k and 2k+1 together; a pair is sent when psum_in and the
+    // receiver are both ready, then the next pair is read
+    reg        out_active;              // output phase running
     reg [4:0]  out_pair;                // next pair to read (rows 2k, 2k+1)
-    reg        o_valid, o_last;
-    reg [4:0]  out_row_even;
+    reg        o_valid, o_last;         // pair in the SPad output / it is the last one
+    reg [4:0]  out_row_even;            // even row of that pair
 
-    wire [5:0] n_pairs  = (cfg_m0 + 1'b1) >> 1;
-    wire       out_fire = o_valid && psum_in_enable && psum_out_ready;
-    wire       out_rd_en   = out_active && ({1'b0, out_pair} < n_pairs) && (!o_valid || out_fire);
+    wire [5:0] n_pairs   = (cfg_m0 + 1'b1) >> 1;
+    wire       out_fire  = o_valid && psum_in_enable && psum_out_ready;
+    wire       out_rd_en = out_active && ({1'b0, out_pair} < n_pairs) && (!o_valid || out_fire);
 
+    // pair counter, output valid / last, done pulse
     always @(posedge clk) begin
         if (!rst_n) begin
             out_active <= 1'b0;
@@ -203,6 +218,7 @@ module pe_psum (
     wire [PW-1:0] local_ps1 = row_valid[out_row_even | 5'd1]   ? ps_rdata1 : {PW{1'b0}};
 
     // ------------------------------------------------------- mac_top
+    // all arithmetic (precision dependent):
     // compute phase: acc_out = old psum (after forwarding) + product
     // output phase : acc_out = local psum + psum from the PE below
     wire [L*PW-1:0] acc_out;
@@ -219,21 +235,25 @@ module pe_psum (
         .acc_out(acc_out)
     );
 
+    // compute phase: updated psums per lane
     assign new_val[0] = acc_out[0 +: PW];
     assign new_val[1] = acc_out[PW +: PW];
 
+    // output phase: psum_in and psum_out move in the same cycle
     assign psum_out_enable = o_valid && psum_in_enable;
     assign psum_in_ready   = o_valid && psum_out_ready;
     assign psum_out_data   = acc_out;
     assign psum_out_last   = o_last;
 
     // ------------------------------------------------------- SPad read ports
+    // output phase: the pair being read; compute phase: stage 6 reads
     assign ps_re0    = out_active ? out_rd_en : cmp_rd_en[0];
     assign ps_raddr0 = out_active ? {out_pair[3:0], 1'b0} : in_row[0 +: 5];
     assign ps_re1    = out_active ? out_rd_en : cmp_rd_en[1];
     assign ps_raddr1 = out_active ? {out_pair[3:0], 1'b1} : in_row[RW +: 5];
 
 `ifndef SYNTHESIS
+    // simulation only: M0 must fit the 32-entry psum SPad
     reg sim_limit_error = 1'b0;
     always @(posedge clk) begin
         if (!rst_n)

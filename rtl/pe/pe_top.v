@@ -22,13 +22,15 @@
 // the header, not from config.
 // Window sliding (Eyeriss v2 §IV-A, 2026-10-14): the iact SPads are a
 // sliding-window buffer (pe_load, sw_*): a new segment overwrites a segment
-// already computed, head / tail pointers, no data moved. The first window of a row arrives as one packet with all its
-// segments (reset), every later window as one packet with one new segment.
+// already computed, head / tail pointers, no data moved. The first window of
+// a row arrives as one packet with all its segments (reset), every later
+// window as one packet with one new segment.
 // A window starts when the buffer holds cfg_n_seg segments, an iact packet has
 // arrived since the previous window started (each window brings its own: the
 // reset packet or its new segment -- so segments left over from the previous
-// row never start a window), and the weights are loaded; when its computation is done (pc_win_done) the oldest segment is
-// dropped, so the next segment can load while the psums go out. Weights stay
+// row never start a window), and the weights are loaded; when its computation
+// is done (pc_win_done) the oldest segment is dropped, so the next segment can
+// load while the psums go out. Weights stay
 // until the next weight packet. Packets are written into the SPads only while
 // the SPads are not read: in IDLE (not in the cycle a window starts) and while
 // the psums are being sent out (OUT) -> the next window's iacts load during OUT.
@@ -48,48 +50,50 @@
 `include "defines.vh"
 
 module pe_top (
-    input  wire                        clk,
-    input  wire                        rst_n,
+    input  wire                        clk,                    // PE clock
+    input  wire                        rst_n,                  // synchronous reset, active low
 
-    // config
-    input  wire                        iact_sparse_en,
-    input  wire [4:0]                  cfg_i_dense_col_words,
-    input  wire                        wght_sparse_en,
-    input  wire [6:0]                  cfg_w_dense_col_words,
-    input  wire [4:0]                  cfg_c0u,
-    input  wire [4:0]                  cfg_c0s,
-    input  wire [3:0]                  cfg_n_seg,
-    input  wire [5:0]                  cfg_m0,
-    input  wire [1:0]                  cfg_mode,       // `MODE_*, only INT8 implemented
-    input  wire                        iact_signed,
+    // ---- per-layer config (stable from window start to win_done)
+    input  wire                        iact_sparse_en,         // 1: iacts in CSC, 0: dense
+    input  wire [4:0]                  cfg_i_dense_col_words,  // iact dense: words per segment (C0U)
+    input  wire                        wght_sparse_en,         // 1: weights in CSC, 0: dense
+    input  wire [6:0]                  cfg_w_dense_col_words,  // weight dense: words per weight column
+    input  wire [4:0]                  cfg_c0u,                // C0 x U: iacts per segment
+    input  wire [4:0]                  cfg_c0s,                // C0 x S: iacts per window
+    input  wire [3:0]                  cfg_n_seg,              // segments per window, ceil(S/U)
+    input  wire [5:0]                  cfg_m0,                 // M0: output channels = psums (1 .. 32)
+    input  wire [1:0]                  cfg_mode,               // `MODE_*, only INT8 implemented
+    input  wire                        iact_signed,            // iacts signed (weights always signed)
 
-    // input ports (24b, Eyeriss v2 Table II)
-    input  wire                        iact_in_enable,
-    output wire                        iact_in_ready,
-    input  wire [23:0]                 iact_in_data,
-    input  wire                        wght_in_enable,
-    output wire                        wght_in_ready,
-    input  wire [23:0]                 wght_in_data,
+    // ---- input ports (24b, Eyeriss v2 Table II)
+    input  wire                        iact_in_enable,         // iact beat valid
+    output wire                        iact_in_ready,          // iact FIFO can take a beat
+    input  wire [23:0]                 iact_in_data,           // iact packet beat
+    input  wire                        wght_in_enable,         // weight beat valid
+    output wire                        wght_in_ready,          // weight FIFO can take a beat
+    input  wire [23:0]                 wght_in_data,           // weight packet beat
 
-    // window
-    input  wire                        win_enable,
-    output wire                        win_ready,
-    output reg                         win_done,
+    // ---- window
+    input  wire                        win_enable,             // controller: start a window when ready
+    output wire                        win_ready,              // a window can start (iacts + weights in)
+    output reg                         win_done,               // pulse after the window's last psum transfer
 
-    // psums from the PE below / to the PE above (two per transfer)
-    input  wire                        psum_in_enable,
-    output wire                        psum_in_ready,
-    input  wire [`SIMD*`PSUM_W-1:0]    psum_in_data,
-    output wire                        psum_out_enable,
-    input  wire                        psum_out_ready,
-    output wire [`SIMD*`PSUM_W-1:0]    psum_out_data,
-    output wire                        psum_out_last,
+    // ---- psums from the PE below / to the PE above (two per transfer, §III-C-3)
+    input  wire                        psum_in_enable,         // psum_in_data valid
+    output wire                        psum_in_ready,          // psum_in_data taken this cycle
+    input  wire [`SIMD*`PSUM_W-1:0]    psum_in_data,           // two psums from the PE below
+    output wire                        psum_out_enable,        // psum_out_data valid
+    input  wire                        psum_out_ready,         // receiver takes psum_out_data
+    output wire [`SIMD*`PSUM_W-1:0]    psum_out_data,          // two psums: local + psum_in
+    output wire                        psum_out_last,          // last transfer of the window
 
-    // weight status for the controller (B45)
-    output wire                        wght_done
+    // ---- weight status for the controller (B45)
+    output wire                        wght_done               // the next pass's weights are loaded
 );
 
     // ---------------------------------------------------------------- SPads
+    // the five SPads of Fig. 17; written by pe_load, read by pe_control
+    // (iact / weight) and pe_psum (psum)
     wire        i_addr_we, i_data_we, w_addr_we, w_data_we;
     wire [3:0]  i_addr_waddr, i_data_waddr, w_addr_waddr;
     wire [6:0]  w_data_waddr;
@@ -117,6 +121,7 @@ module pe_top (
     spad_weight_data u_wd (.clk(clk), .we(w_data_we), .waddr(w_data_waddr), .wdata(w_data_wdata),
                            .re(w_data_re), .raddr(w_data_raddr), .rdata(w_data_rdata));
 
+    // psum SPad, read and written only by pe_psum
     wire              ps_re0, ps_re1, ps_we0, ps_we1;
     wire [4:0]        ps_raddr0, ps_raddr1, ps_waddr0, ps_waddr1;
     wire [`PSUM_W-1:0] ps_rdata0, ps_rdata1, ps_wdata0, ps_wdata1;
@@ -128,6 +133,7 @@ module pe_top (
                     .re1(ps_re1), .raddr1(ps_raddr1), .rdata1(ps_rdata1));
 
     // ----------------------------------------------------------- window FSM
+    // IDLE -> RUN (stages 1-5) -> DRAIN (stages 6-7 empty) -> OUT (psums out)
     localparam S_IDLE = 2'd0, S_RUN = 2'd1, S_DRAIN = 2'd2, S_OUT = 2'd3;
     reg  [1:0] state;
 
@@ -138,9 +144,12 @@ module pe_top (
     wire [8:0] sw_full;
     wire win_fire = win_enable && win_ready;
 
+    // a window can start: idle, pe_control idle, a new iact packet, a full
+    // window of segments in the buffer, weights loaded
     assign win_ready = (state == S_IDLE) && pc_win_ready && i_fresh &&
                        (sw_live >= cfg_n_seg) && w_loaded;
 
+    // weight status: a weight packet arrived after the last window start
     reg w_new;                          // weight packet committed since the last window start
     always @(posedge clk) begin
         if (!rst_n)          w_new <= 1'b0;
@@ -149,9 +158,11 @@ module pe_top (
     end
     assign wght_done = w_new && w_loaded;
 `ifndef SYNTHESIS
+    // simulation only: a second weight packet before any window used the first
     wire sim_w_overwrite = rst_n === 1'b1 && w_pkt_done && w_new;
 `endif
 
+    // iact status: an iact packet arrived after the last window start
     always @(posedge clk) begin
         if (!rst_n)          i_fresh <= 1'b0;
         else if (win_fire)   i_fresh <= 1'b0;
@@ -165,9 +176,12 @@ module pe_top (
     wire load_en = (state == S_OUT) || (state == S_IDLE && !win_fire);
 
     // ---------------------------------------------------------- input ports
+    // weight packet header, used by pe_control's weight CSC column read
     wire [4:0] w_n_cols;
     wire [6:0] w_n_words;
 
+    // iact in: sliding-window buffer; the oldest segment is dropped when a
+    // window's computation is done
     pe_load #(.IACT(1), .FIFO_DEPTH(2)) u_iact_in (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(iact_sparse_en), .en(load_en), .clear(1'b0),
@@ -179,6 +193,7 @@ module pe_top (
         .sw_head(sw_head), .sw_newest(sw_newest), .sw_tail(sw_tail),
         .sw_live(sw_live), .sw_dense_base(sw_dense_base), .sw_full(sw_full));
 
+    // weight in: one packet holds all weights of a pass; stays until the next
     pe_load #(.IACT(0), .FIFO_DEPTH(2)) u_wght_in (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(wght_sparse_en), .en(load_en), .clear(1'b0),
@@ -189,6 +204,7 @@ module pe_top (
         .n_cols(w_n_cols), .n_words(w_n_words), .loaded(w_loaded), .load_idle(w_load_idle), .pkt_done(w_pkt_done),
         .sw_head(), .sw_newest(), .sw_tail(), .sw_live(), .sw_dense_base(), .sw_full());   // weights: no sliding window
 
+    // window state transitions; win_done pulses when the psums are out
     always @(posedge clk) begin
         if (!rst_n) begin
             state    <= S_IDLE;
@@ -207,9 +223,11 @@ module pe_top (
         end
     end
 
+    // start the psum output once stages 6-7 are empty
     wire out_start = (state == S_DRAIN) && !ps_busy;
 
     // ------------------------------------------------------- stages 1 - 5
+    // pe_control: iact / weight CSC column reads -> MAC beats (stage 5 register)
     wire                       mac_enable;
     wire [`DATA_W-1:0]         mac_iact;
     wire [`SIMD*`ROW_W-1:0]    mac_row;
@@ -236,6 +254,8 @@ module pe_top (
     );
 
     // ------------------------------------------------------- stages 6 - 7
+    // pe_psum: psum read / MAC / write-back, then the psum output phase;
+    // win_clear marks every psum row unwritten at window start
     pe_psum u_psum (
         .clk(clk), .rst_n(rst_n),
         .cfg_m0(cfg_m0), .cfg_mode(cfg_mode), .iact_signed(iact_signed),

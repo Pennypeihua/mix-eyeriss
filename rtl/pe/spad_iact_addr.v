@@ -2,27 +2,33 @@
 `timescale 1ns / 1ps
 
 // -----------------------------------------------------------------------------
-// spad_iact_addr : 9 × 4b, iact address vector (CSC column start addresses; the last
-// column ends at the data SPad fill count, see golden/csc_encode.py)
+// spad_iact_addr : 9 × 4b, iact address vector: the start data word of each
+// segment (CSC column, §IV-A), one slot per segment of the sliding-window
+// buffer (pe_load). The newest segment ends at the buffer tail (sw_tail), see
+// golden/csc_encode.py.
 // Size: Eyeriss v2 Fig. 17 / Table IV. 2R1W, behaviour: see spad_2r1w.v.
 // -----------------------------------------------------------------------------
 
 module spad_iact_addr #(
-    parameter DEPTH = 9,
-    parameter WIDTH = 4,
-    parameter AW    = $clog2(DEPTH)
+    parameter DEPTH = 9,                    // segment slots
+    parameter WIDTH = 4,                    // bits per entry
+    parameter AW    = $clog2(DEPTH)         // address width
 ) (
-    input  wire             clk,
-    input  wire             we,
-    input  wire [AW-1:0]    waddr,
-    input  wire [WIDTH-1:0] wdata,
-    input  wire             re0,
-    input  wire [AW-1:0]    raddr0,
-    output wire [WIDTH-1:0] rdata0,
-    input  wire             re1,
-    input  wire [AW-1:0]    raddr1,
-    output wire [WIDTH-1:0] rdata1
+    input  wire             clk,            // PE clock
+    // ---- write port (from pe_load)
+    input  wire             we,             // write enable
+    input  wire [AW-1:0]    waddr,          // entry (column / slot)
+    input  wire [WIDTH-1:0] wdata,          // start address of that column
+    // ---- read port 0 (from pe_control): address[c]
+    input  wire             re0,            // read enable
+    input  wire [AW-1:0]    raddr0,         // column c
+    output wire [WIDTH-1:0] rdata0,         // start of column c
+    // ---- read port 1 (from pe_control): address[c+1]
+    input  wire             re1,            // read enable
+    input  wire [AW-1:0]    raddr1,         // column c + 1
+    output wire [WIDTH-1:0] rdata1          // start of column c + 1 = end of column c
 );
+    // the storage itself: generic 2R1W SPad with this size
     spad_2r1w #(.DEPTH(DEPTH), .WIDTH(WIDTH)) u_spad (
         .clk(clk), .we(we), .waddr(waddr), .wdata(wdata),
         .re0(re0), .raddr0(raddr0), .rdata0(rdata0),
