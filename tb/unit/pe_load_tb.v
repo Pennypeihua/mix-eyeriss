@@ -5,7 +5,7 @@
 // pe_load_tb : the PE input port loader (2-entry FIFO + packet unpacking)
 // checked against golden/pe_load.py
 //
-// Weight port only (the iact port is a ring: tb/unit/pe_load_ring_tb.v).
+// Weight port only (the iact port is a sliding-window buffer: tb/unit/pe_load_sw_tb.v).
 // Compile with -DWEIGHT.
 //
 // Per packet: beats arrive with random gaps, the write enable `en` is
@@ -30,11 +30,11 @@ module pe_load_tb;
     always #5 clk = ~clk;
 
 `ifndef WEIGHT
-    // The iact port became a ring in ec3b85d (tested by pe_load_ring_tb); golden
+    // The iact port became a sliding-window buffer in ec3b85d (tested by pe_load_sw_tb); golden
     // no longer writes iact vectors for this TB, and an old file would hang the
     // run (every case times out). Refuse instead of running.
     initial begin
-        $display("ERROR: pe_load_tb is weight only, compile with -DWEIGHT (iact: pe_load_ring_tb)");
+        $display("ERROR: pe_load_tb is weight only, compile with -DWEIGHT (iact: pe_load_sw_tb)");
         $display("FAIL (1 errors)");
         $finish;
     end
@@ -49,13 +49,13 @@ module pe_load_tb;
     logic [DATA_AW-1:0]  data_waddr;
     logic [WORD_W-1:0]   data_wdata;
     logic [NC_W-1:0]     n_cols;
-    logic [FILL_W-1:0]   fill;
-    logic                loaded, ld_idle, pkt_done;
+    logic [FILL_W-1:0]   n_words;
+    logic                loaded, load_idle, pkt_done;
     logic                drop = 1'b0;
     logic [3:0]          cfg_n_seg = 4'd1;
-    logic [4:0]          cfg_dcw = 5'd1;
-    logic [3:0]          ring_head, ring_newest, ring_tail, ring_live, ring_dbase;
-    logic [8:0]          ring_full;
+    logic [4:0]          cfg_dense_seg_words = 5'd1;
+    logic [3:0]          sw_head, sw_newest, sw_tail, sw_live, sw_dense_base;
+    logic [8:0]          sw_full;
 
     pe_load #(.IACT(IACT), .FIFO_DEPTH(2)) dut (.*);
 
@@ -132,10 +132,10 @@ module pe_load_tb;
                     n_err = n_err + 1;
                     $display("  case %0d: TIMEOUT, loaded never rose", n_cases);
                 end else begin
-                    if (n_cols !== c_ncols[NC_W-1:0] || fill !== c_fill[FILL_W-1:0]) begin
+                    if (n_cols !== c_ncols[NC_W-1:0] || n_words !== c_fill[FILL_W-1:0]) begin
                         n_err = n_err + 1;
-                        $display("  case %0d: n_cols/fill got %0d/%0d exp %0d/%0d",
-                                 n_cases, n_cols, fill, c_ncols, c_fill);
+                        $display("  case %0d: n_cols/n_words got %0d/%0d exp %0d/%0d",
+                                 n_cases, n_cols, n_words, c_ncols, c_fill);
                     end
                     if (n_aw != c_naddr || n_dw != c_fill) begin
                         n_err = n_err + 1;

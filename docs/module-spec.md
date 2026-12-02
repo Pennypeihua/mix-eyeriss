@@ -143,7 +143,7 @@
 | 功能 | 一個 PE 輸入 port（iact in 或 weight in）→ 對應的 addr / data spad。內含 2 格 FIFO（`sync_fifo.v`，深度參數） |
 | 來自 paper 🟢 | port 24b、enable/ready；一個 beat = 3 個 8b 未壓縮 iact 或 2 個 12b 壓縮 pair（§III-C、Table II）；PE 有 I/O FIFO（Fig. 18b，深度未給） |
 | 本專題 🟡 | 封包格式：header `{n_cols, fill}`（iact 另有 `reset` 位元）+ address beats（iact 6×4b、weight 3×7b，dense 不送）+ data beats（iact 2×12b / dense 3×8b、weight 1×24b）。**paper 沒寫 address vector 怎麼送進 PE，這是暫定格式，之後可能改** |
-| Window 滑動 🟢🟡 | paper：滑動時把最前面的 C0U 段換成新的（§IV-A）🟢。做法 🟡（2026-10-14）：iact 兩個 spad 當 ring（9 槽 / 16 word）；每列第一個 window 一個封包送全部段（reset），之後每個 window 一個封包只送新的一段；window 算完就 drop 最舊段；live + 新段數 ≤ ⌈S/U⌉ 才收 header；16 word 的段用 full 旗標 |
+| Window 滑動 🟢🟡 | paper：滑動時把最前面的 C0U 段換成新的（§IV-A）🟢。做法 🟡（2026-10-14）：iact 兩個 spad 當 sliding-window buffer（9 槽 / 16 word；新段覆蓋已算完的段，head / tail 指標，不搬資料，信號 `sw_*`；比較見 baseline-deviations B47）；每列第一個 window 一個封包送全部段（reset），之後每個 window 一個封包只送新的一段；window 算完就 drop 最舊段；live + 新段數 ≤ ⌈S/U⌉ 才收 header；16 word 的段用 `sw_full` 旗標 |
 | 上游 | iact：local NoC；weight：weight router（不經 GLB） |
 | 下游 | addr / data spad；header 的 n_cols / fill 給 `pe_control` 的 CSC column read |
 

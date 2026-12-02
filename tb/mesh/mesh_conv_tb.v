@@ -120,7 +120,7 @@ module mesh_conv_tb;
         for (gk = 0; gk < NC; gk = gk + 1) begin : g_mon
             for (g = 0; g < 12; g = g + 1) begin : g_wl
                 assign w_loaded[gk*12 + g] = dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.w_loaded &&
-                                             dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.w_idle_ld;
+                                             dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.w_load_idle;
             end
             for (g = 0; g < 4; g = g + 1) begin : g_ps
                 assign stale[gk*4 + g] = dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.u_glb.g_psum[g].u_bank.sim_stale;
@@ -156,7 +156,7 @@ module mesh_conv_tb;
                         2'd3:       st_o[gk*12 + g] = st_o[gk*12 + g] + 1;
                         default:
                             if (!(dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.i_fresh &&
-                                  dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.i_live >=
+                                  dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.sw_live >=
                                   dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.cfg_n_seg))
                             begin
                                 st_w[gk*12 + g] = st_w[gk*12 + g] + 1;

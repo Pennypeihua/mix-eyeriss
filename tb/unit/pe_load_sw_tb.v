@@ -2,13 +2,13 @@
 `timescale 1ns / 1ps
 
 // -----------------------------------------------------------------------------
-// pe_load_ring_tb : the iact input port loader in ring mode (window sliding),
-// checked against golden/pe_load.py (IactRing, write_ring_load_vectors)
+// pe_load_sw_tb : the iact input port loader as a sliding-window buffer,
+// checked against golden/pe_load.py (IactSlidingWindow, write_sw_load_vectors)
 //
 // Per event of a sliding row:
 //   P  packet: beats with random gaps; `en` randomly dropped (PE computing)
 //   X  drop: the oldest segment is freed
-// After each event the ring outputs (head / newest / tail / live / dbase /
+// After each event the sw_* outputs (head / newest / tail / live / dense_base /
 // full) and every live SPad entry must match.
 // Half of the drops are "late": the next packet is already being sent, and the
 // loader must not take its header (no SPad write) until the drop arrives.
@@ -16,14 +16,14 @@
 // Generate first:  python golden/pe_load.py
 // -----------------------------------------------------------------------------
 
-module pe_load_ring_tb;
+module pe_load_sw_tb;
 
     logic clk = 1'b0, rst_n = 1'b0;
     always #5 clk = ~clk;
 
     logic        sparse_en, en, clear, drop;
     logic [3:0]  cfg_n_seg;
-    logic [4:0]  cfg_dcw;
+    logic [4:0]  cfg_dense_seg_words;
     logic        in_enable, in_ready;
     logic [23:0] in_data;
     logic        addr_we, data_we;
@@ -31,10 +31,10 @@ module pe_load_ring_tb;
     logic [3:0]  addr_wdata;
     logic [11:0] data_wdata;
     logic [3:0]  n_cols;
-    logic [4:0]  fill;
-    logic        loaded, ld_idle, pkt_done;
-    logic [3:0]  ring_head, ring_newest, ring_tail, ring_live, ring_dbase;
-    logic [8:0]  ring_full;
+    logic [4:0]  n_words;
+    logic        loaded, load_idle, pkt_done;
+    logic [3:0]  sw_head, sw_newest, sw_tail, sw_live, sw_dense_base;
+    logic [8:0]  sw_full;
 
     pe_load #(.IACT(1), .FIFO_DEPTH(2)) dut (.*);
 
@@ -83,7 +83,7 @@ module pe_load_ring_tb;
         integer w;
         w = 0;
         @(posedge clk); #1;
-        while (!ld_idle && w < 3000) begin @(posedge clk); #1; w = w + 1; end
+        while (!load_idle && w < 3000) begin @(posedge clk); #1; w = w + 1; end
         if (w >= 3000) begin n_err = n_err + 1; $display("  row %0d event %0d: TIMEOUT", n_rows, ev); end
     endtask
 
@@ -96,12 +96,12 @@ module pe_load_ring_tb;
     task automatic check_state();
         logic [31:0] h, nw, t, lv, db, fm, n, a, v;
         r = $fscanf(fd, " %c %h %h %h %h %h %h", tag, h, nw, t, lv, db, fm);
-        if (ring_head !== h[3:0] || ring_newest !== nw[3:0] || ring_tail !== t[3:0] ||
-            ring_live !== lv[3:0] || (!c_dense && ring_full !== fm[8:0]) || (c_dense && ring_dbase !== db[3:0])) begin
+        if (sw_head !== h[3:0] || sw_newest !== nw[3:0] || sw_tail !== t[3:0] ||
+            sw_live !== lv[3:0] || (!c_dense && sw_full !== fm[8:0]) || (c_dense && sw_dense_base !== db[3:0])) begin
             n_err = n_err + 1;
             if (n_err <= 10)
                 $display("  row %0d event %0d: head/newest/tail/live/dbase/full got %0d/%0d/%0d/%0d/%0d/%h exp %0d/%0d/%0d/%0d/%0d/%h",
-                         n_rows, ev, ring_head, ring_newest, ring_tail, ring_live, ring_dbase, ring_full,
+                         n_rows, ev, sw_head, sw_newest, sw_tail, sw_live, sw_dense_base, sw_full,
                          h, nw, t, lv, db, fm);
         end
         r = $fscanf(fd, " %c %h", tag, n);
@@ -147,10 +147,10 @@ module pe_load_ring_tb;
     initial begin
         n_rows = 0; n_events = 0; n_err = 0; n_writes = 0; n_late = 0; n_early_viol = 0;
         in_enable = 0; in_data = 0; clear = 0; drop = 0; sparse_en = 1; en = 1;
-        cfg_n_seg = 1; cfg_dcw = 1;
+        cfg_n_seg = 1; cfg_dense_seg_words = 1;
 
         if (!$value$plusargs("vec=%s", vec_file))
-            vec_file = "build/pe_load_ring_vectors.hex";
+            vec_file = "build/pe_load_sw_vectors.hex";
         fd = $fopen(vec_file, "r");
         if (fd == 0) begin
             $display("FAIL (cannot open %s; run python golden/pe_load.py)", vec_file);
@@ -163,7 +163,7 @@ module pe_load_ring_tb;
             r = $fscanf(fd, " %c %h %h %h %h", tag, c_dense, c_dcw, c_nseg, c_nev);
             if (r == 5 && tag == "S") begin
                 wait_idle();
-                sparse_en = !c_dense; cfg_dcw = c_dcw; cfg_n_seg = c_nseg;
+                sparse_en = !c_dense; cfg_dense_seg_words = c_dcw; cfg_n_seg = c_nseg;
                 ev = 0;
                 while (ev < c_nev) begin
                     r = $fscanf(fd, " %c", tag);
@@ -198,7 +198,7 @@ module pe_load_ring_tb;
 
         if (n_en_viol != 0) begin n_err = n_err + n_en_viol; $display("  %0d SPad writes while en = 0", n_en_viol); end
         n_err = n_err + n_early_viol;
-        $display("  pe_load ring (iact): %0d rows, %0d events, %0d late drops", n_rows, n_events, n_late);
+        $display("  pe_load sliding window (iact): %0d rows, %0d events, %0d late drops", n_rows, n_events, n_late);
         if (n_rows == 0)
             $display("FAIL (no vectors read)");
         else if (n_err == 0)

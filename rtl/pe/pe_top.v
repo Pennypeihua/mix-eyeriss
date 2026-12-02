@@ -18,12 +18,13 @@
 //
 // Inputs (pe_load, golden/pe_load.py): iact in / weight in, 24b enable/ready
 // (Eyeriss v2 Table II), 2-entry FIFO each, one load packet = header
-// {n_cols, fill} + address beats + data beats. n_cols / fill come from the
-// header, not from config.
-// Window sliding (Eyeriss v2 §IV-A, 2026-10-14): the iact SPads are rings
-// (pe_load). The first window of a row arrives as one packet with all its
+// {n_cols, n_words} + address beats + data beats. n_cols / n_words come from
+// the header, not from config.
+// Window sliding (Eyeriss v2 §IV-A, 2026-10-14): the iact SPads are a
+// sliding-window buffer (pe_load, sw_*): a new segment overwrites a segment
+// already computed, head / tail pointers, no data moved. The first window of a row arrives as one packet with all its
 // segments (reset), every later window as one packet with one new segment.
-// A window starts when the ring holds cfg_n_seg segments, an iact packet has
+// A window starts when the buffer holds cfg_n_seg segments, an iact packet has
 // arrived since the previous window started (each window brings its own: the
 // reset packet or its new segment -- so segments left over from the previous
 // row never start a window), and the weights are loaded; when its computation is done (pc_win_done) the oldest segment is
@@ -89,13 +90,13 @@ module pe_top (
 );
 
     // ---------------------------------------------------------------- SPads
-    wire        ia_we, id_we, wa_we, wd_we;
-    wire [3:0]  ia_waddr, id_waddr, wa_waddr;
-    wire [6:0]  wd_waddr;
-    wire [3:0]  ia_wdata;
-    wire [`PAIR_W-1:0]       id_wdata;
-    wire [6:0]  wa_wdata;
-    wire [`SIMD*`PAIR_W-1:0] wd_wdata;
+    wire        i_addr_we, i_data_we, w_addr_we, w_data_we;
+    wire [3:0]  i_addr_waddr, i_data_waddr, w_addr_waddr;
+    wire [6:0]  w_data_waddr;
+    wire [3:0]  i_addr_wdata;
+    wire [`PAIR_W-1:0]       i_data_wdata;
+    wire [6:0]  w_addr_wdata;
+    wire [`SIMD*`PAIR_W-1:0] w_data_wdata;
 
     wire        i_addr_re0, i_addr_re1, i_data_re, w_addr_re0, w_addr_re1, w_data_re;
     wire [3:0]  i_addr_raddr0, i_addr_raddr1, i_data_raddr, w_addr_raddr0, w_addr_raddr1;
@@ -105,15 +106,15 @@ module pe_top (
     wire [6:0]  w_addr_rdata0, w_addr_rdata1;
     wire [`SIMD*`PAIR_W-1:0] w_data_rdata;
 
-    spad_iact_addr   u_ia (.clk(clk), .we(ia_we), .waddr(ia_waddr), .wdata(ia_wdata),
+    spad_iact_addr   u_ia (.clk(clk), .we(i_addr_we), .waddr(i_addr_waddr), .wdata(i_addr_wdata),
                            .re0(i_addr_re0), .raddr0(i_addr_raddr0), .rdata0(i_addr_rdata0),
                            .re1(i_addr_re1), .raddr1(i_addr_raddr1), .rdata1(i_addr_rdata1));
-    spad_iact_data   u_id (.clk(clk), .we(id_we), .waddr(id_waddr), .wdata(id_wdata),
+    spad_iact_data   u_id (.clk(clk), .we(i_data_we), .waddr(i_data_waddr), .wdata(i_data_wdata),
                            .re(i_data_re), .raddr(i_data_raddr), .rdata(i_data_rdata));
-    spad_weight_addr u_wa (.clk(clk), .we(wa_we), .waddr(wa_waddr), .wdata(wa_wdata),
+    spad_weight_addr u_wa (.clk(clk), .we(w_addr_we), .waddr(w_addr_waddr), .wdata(w_addr_wdata),
                            .re0(w_addr_re0), .raddr0(w_addr_raddr0), .rdata0(w_addr_rdata0),
                            .re1(w_addr_re1), .raddr1(w_addr_raddr1), .rdata1(w_addr_rdata1));
-    spad_weight_data u_wd (.clk(clk), .we(wd_we), .waddr(wd_waddr), .wdata(wd_wdata),
+    spad_weight_data u_wd (.clk(clk), .we(w_data_we), .waddr(w_data_waddr), .wdata(w_data_wdata),
                            .re(w_data_re), .raddr(w_data_raddr), .rdata(w_data_rdata));
 
     wire              ps_re0, ps_re1, ps_we0, ps_we1;
@@ -131,14 +132,14 @@ module pe_top (
     reg  [1:0] state;
 
     wire pc_win_ready, pc_win_done, ps_busy, ps_out_done;
-    wire w_loaded, w_idle_ld, i_pkt_done, w_pkt_done;  // w_idle_ld: read by the cluster / mesh TB stats
+    wire w_loaded, w_load_idle, i_pkt_done, w_pkt_done;  // w_load_idle: read by the cluster / mesh TB stats
     reg  i_fresh;                       // iact packet committed since the last window start
-    wire [3:0] i_head, i_newest, i_tail, i_live, i_dbase;
-    wire [8:0] i_full;
+    wire [3:0] sw_head, sw_newest, sw_tail, sw_live, sw_dense_base;
+    wire [8:0] sw_full;
     wire win_fire = win_enable && win_ready;
 
     assign win_ready = (state == S_IDLE) && pc_win_ready && i_fresh &&
-                       (i_live >= cfg_n_seg) && w_loaded;
+                       (sw_live >= cfg_n_seg) && w_loaded;
 
     reg w_new;                          // weight packet committed since the last window start
     always @(posedge clk) begin
@@ -165,31 +166,28 @@ module pe_top (
 
     // ---------------------------------------------------------- input ports
     wire [4:0] w_n_cols;
-    wire [6:0] w_fill;
-    wire [3:0] w_ring_unused_h, w_ring_unused_n, w_ring_unused_t, w_ring_unused_l, w_ring_unused_d;
-    wire [8:0] w_ring_unused_f;
+    wire [6:0] w_n_words;
 
     pe_load #(.IACT(1), .FIFO_DEPTH(2)) u_iact_in (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(iact_sparse_en), .en(load_en), .clear(1'b0),
-        .drop(pc_win_done), .cfg_n_seg(cfg_n_seg), .cfg_dcw(cfg_i_dense_col_words),
+        .drop(pc_win_done), .cfg_n_seg(cfg_n_seg), .cfg_dense_seg_words(cfg_i_dense_col_words),
         .in_enable(iact_in_enable), .in_ready(iact_in_ready), .in_data(iact_in_data),
-        .addr_we(ia_we), .addr_waddr(ia_waddr), .addr_wdata(ia_wdata),
-        .data_we(id_we), .data_waddr(id_waddr), .data_wdata(id_wdata),
-        .n_cols(), .fill(), .loaded(), .ld_idle(), .pkt_done(i_pkt_done),   // ring mode: n_cols / fill unused
-        .ring_head(i_head), .ring_newest(i_newest), .ring_tail(i_tail),
-        .ring_live(i_live), .ring_dbase(i_dbase), .ring_full(i_full));
+        .addr_we(i_addr_we), .addr_waddr(i_addr_waddr), .addr_wdata(i_addr_wdata),
+        .data_we(i_data_we), .data_waddr(i_data_waddr), .data_wdata(i_data_wdata),
+        .n_cols(), .n_words(), .loaded(), .load_idle(), .pkt_done(i_pkt_done),   // iact: n_cols / n_words not used (sw_* state instead)
+        .sw_head(sw_head), .sw_newest(sw_newest), .sw_tail(sw_tail),
+        .sw_live(sw_live), .sw_dense_base(sw_dense_base), .sw_full(sw_full));
 
     pe_load #(.IACT(0), .FIFO_DEPTH(2)) u_wght_in (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(wght_sparse_en), .en(load_en), .clear(1'b0),
-        .drop(1'b0), .cfg_n_seg(4'd0), .cfg_dcw(5'd0),
+        .drop(1'b0), .cfg_n_seg(4'd0), .cfg_dense_seg_words(5'd0),
         .in_enable(wght_in_enable), .in_ready(wght_in_ready), .in_data(wght_in_data),
-        .addr_we(wa_we), .addr_waddr(wa_waddr), .addr_wdata(wa_wdata),
-        .data_we(wd_we), .data_waddr(wd_waddr), .data_wdata(wd_wdata),
-        .n_cols(w_n_cols), .fill(w_fill), .loaded(w_loaded), .ld_idle(w_idle_ld), .pkt_done(w_pkt_done),
-        .ring_head(w_ring_unused_h), .ring_newest(w_ring_unused_n), .ring_tail(w_ring_unused_t),
-        .ring_live(w_ring_unused_l), .ring_dbase(w_ring_unused_d), .ring_full(w_ring_unused_f));
+        .addr_we(w_addr_we), .addr_waddr(w_addr_waddr), .addr_wdata(w_addr_wdata),
+        .data_we(w_data_we), .data_waddr(w_data_waddr), .data_wdata(w_data_wdata),
+        .n_cols(w_n_cols), .n_words(w_n_words), .loaded(w_loaded), .load_idle(w_load_idle), .pkt_done(w_pkt_done),
+        .sw_head(), .sw_newest(), .sw_tail(), .sw_live(), .sw_dense_base(), .sw_full());   // weights: no sliding window
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -221,9 +219,9 @@ module pe_top (
     pe_control u_ctrl (
         .clk(clk), .rst_n(rst_n),
         .iact_sparse_en(iact_sparse_en),
-        .i_head(i_head), .i_newest(i_newest), .i_tail(i_tail), .i_full(i_full), .i_dbase(i_dbase),
+        .sw_head(sw_head), .sw_newest(sw_newest), .sw_tail(sw_tail), .sw_full(sw_full), .sw_dense_base(sw_dense_base),
         .cfg_i_dense_col_words(cfg_i_dense_col_words),
-        .wght_sparse_en(wght_sparse_en), .cfg_w_n_cols(w_n_cols), .cfg_w_fill(w_fill),
+        .wght_sparse_en(wght_sparse_en), .wpkt_n_cols(w_n_cols), .wpkt_n_words(w_n_words),
         .cfg_w_dense_col_words(cfg_w_dense_col_words),
         .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_seg(cfg_n_seg),
         .win_enable(win_fire), .win_ready(pc_win_ready), .win_done(pc_win_done),

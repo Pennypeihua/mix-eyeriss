@@ -85,9 +85,9 @@ def psums_dense(segments, W, c0u, c0s):
 # RTL vectors for tb/unit/pe_control_tb.v (hex, one item per line):
 #   C i_sparse i_n_cols i_fill i_dcw w_sparse w_n_cols w_fill w_dcw c0u c0s n_seg
 #     n_iaddr n_idata n_waddr n_wdata n_ops
-#     ring_head ring_newest ring_tail ring_full(9b mask) ring_dbase
+#     sw_head sw_newest sw_tail sw_full(9b mask) sw_dense_base
 #   <iact addr words> <iact data words> <weight addr words> <weight data words>
-#   (sliding-row cases: the 9 addr / 16 data words are the whole iact ring)
+#   (sliding-row cases: the 9 addr / 16 data words are the whole iact buffer)
 #   <n_ops lines> iact(8b) then per lane: row weight(8b) gated
 # -----------------------------------------------------------------------------
 # -----------------------------------------------------------------------------
@@ -98,7 +98,7 @@ def psums_dense(segments, W, c0u, c0s):
 #   window e = segments e .. e + n_seg - 1, n_seg = ceil(S / U); it produces
 #   output column e (M0 psums).
 # Window sliding in the RTL (2026-10-14, paper §IV-A): one segment replaced
-# per slide -- the iact SPads are rings (golden/pe_load.py IactRing); window 0
+# per slide -- the iact SPads are a sliding-window buffer (golden/pe_load.py IactSlidingWindow); window 0
 # loads its ceil(S/U) segments (reset), every later window loads one segment
 # (loads[e]); weights are loaded once per row. The per-window SPad images
 # below are what a full reload would write (still used by the stage 1-5 unit
@@ -217,7 +217,7 @@ def write_conv1d_vectors(out_dir, seed=0, cases=None, name="pe_conv1d"):
 # -----------------------------------------------------------------------------
 def write_pe_top_vectors(out_dir, seed=0, cases=None, name="pe_top_conv1d"):
     from pe_psum import psum_output
-    from pe_load import encode_packet, iact_row_packets, IactRing
+    from pe_load import encode_packet, iact_row_packets, IactSlidingWindow
     from csc_encode import csc_encode_columns
     rng = random.Random(seed)
     if cases is None:
@@ -237,20 +237,20 @@ def write_pe_top_vectors(out_dir, seed=0, cases=None, name="pe_top_conv1d"):
                     + f" {len(w_beats):x}\n")
             for v in w_beats:
                 f.write(f"{v:x}\n")
-            # sliding iact packets; check the ring holds exactly each window's segments
+            # sliding iact packets; check the buffer holds exactly each window's segments
             n_seg, c0u = img0["n_seg"], img0["c0u"]
             dense = not img0["i_sparse"]
             segs = row_segments(c["x"], c["u"])
             segs += [[0] * c0u] * max(0, len(c["windows"]) - 1 + n_seg - len(segs))
             pkts = iact_row_packets(segs[:len(c["windows"]) - 1 + n_seg], n_seg, dense)
-            ring = IactRing()
+            sw = IactSlidingWindow()
             for e, pk in enumerate(pkts):
                 if e:
-                    ring.drop(dense, c0u)
-                ring.load(pk, dense, n_seg)
+                    sw.drop(dense, c0u)
+                sw.load(pk, dense, n_seg)
                 for kk in range(n_seg):
                     exp = csc_encode_columns([segs[e + kk]], dense=dense)
-                    assert ring.segment_words(kk, dense, c0u) == \
+                    assert sw.segment_words(kk, dense, c0u) == \
                         [((cn & 0xF) << 8) | (d & 0xFF) for d, cn in zip(exp.data, exp.count)]
             for e, (img, _ops) in enumerate(c["windows"]):
                 i_beats = pkts[e]
@@ -384,22 +384,22 @@ def gen_cases(rng, n_random=500):
     return cases
 
 
-def _full_reload_ring(img):
-    """Ring state seen by pe_control when the window was written as one packet
+def _full_reload_sw(img):
+    """Sliding-window state seen by pe_control when the window was written as one packet
     from slot 0 / word 0 (the gen_cases images)."""
     n, fill = img["i_n_cols"], img["i_fill"]
     full = 0
     if img["i_sparse"] and n and fill - img["i_addr"][-1] == 16:
         full = 1 << (n - 1)
-    return dict(head=0, newest=(n - 1) % 9, tail=fill % 16, full=full, dbase=0)
+    return dict(head=0, newest=(n - 1) % 9, tail=fill % 16, full=full, dense_base=0)
 
 
-def gen_ring_cases(rng, n_rows=60):
-    """Sliding rows through the iact ring (golden/pe_load.py IactRing): each case
-    is one window, with the ring as it is after the previous windows' drops and
+def gen_sw_cases(rng, n_rows=60):
+    """Sliding rows through the iact sw (golden/pe_load.py IactSlidingWindow): each case
+    is one window, with the sw as it is after the previous windows' drops and
     the new packet -- head != 0, data ranges wrapping past word 15, full slots,
-    dense dbase != 0. Replaces the old csc_decode_ring_tb coverage."""
-    from pe_load import IactRing, iact_row_packets
+    dense dense_base != 0. Replaces the old csc_decode_sw_tb coverage."""
+    from pe_load import IactSlidingWindow, iact_row_packets
     cases = []
     directed = [(4, 4, 4, False), (4, 4, 4, False), (16, 1, 1, False), (8, 1, 2, False)]
     for row in range(n_rows):
@@ -423,13 +423,13 @@ def gen_ring_cases(rng, n_rows=60):
             pkts = iact_row_packets(segs, n_seg, idn)
         except AssertionError:
             continue
-        ring = IactRing()
+        sw = IactSlidingWindow()
         row_cases = []
         for e, pk in enumerate(pkts):
             if e:
-                ring.drop(idn, c0u)
-            ring.load(pk, idn, n_seg)
-            if ring.live_words(idn, c0u) > 16:
+                sw.drop(idn, c0u)
+            sw.load(pk, idn, n_seg)
+            if sw.live_words(idn, c0u) > 16:
                 row_cases = []
                 break
             try:
@@ -438,18 +438,18 @@ def gen_ring_cases(rng, n_rows=60):
                 row_cases = []
                 break
             assert psums_from_ops(ops, m0) == psums_dense(segs[e:e + n_seg], W, c0u, c0s)
-            img = dict(img, i_addr=list(ring.addr), i_data=list(ring.data))
-            ring_st = dict(head=ring.head, newest=ring.newest, tail=ring.tail, dbase=ring.dbase,
-                           full=sum(1 << i for i, f in enumerate(ring.full) if f))
-            row_cases.append((img, ops, ring_st))
+            img = dict(img, i_addr=list(sw.addr), i_data=list(sw.data))
+            sw_st = dict(head=sw.head, newest=sw.newest, tail=sw.tail, dense_base=sw.dense_base,
+                           full=sum(1 << i for i, f in enumerate(sw.full) if f))
+            row_cases.append((img, ops, sw_st))
         cases.extend(row_cases)
     return cases
 
 
 def write_rtl_vectors(out_dir, seed=0):
     rng = random.Random(seed)
-    cases = [(img, ops, _full_reload_ring(img)) for img, ops in gen_cases(rng)]
-    cases += gen_ring_cases(rng)
+    cases = [(img, ops, _full_reload_sw(img)) for img, ops in gen_cases(rng)]
+    cases += gen_sw_cases(rng)
     path = Path(out_dir) / "pe_control_vectors.hex"
     n_ops = 0
     with path.open("w") as f:
@@ -459,7 +459,7 @@ def write_rtl_vectors(out_dir, seed=0):
                 "w_dcw", "c0u", "c0s", "n_seg")) +
                 f" {len(img['i_addr']):x} {len(img['i_data']):x} {len(img['w_addr']):x}"
                 f" {len(img['w_data']):x} {len(ops):x}" +
-                f" {rs['head']:x} {rs['newest']:x} {rs['tail']:x} {rs['full']:x} {rs['dbase']:x}\n")
+                f" {rs['head']:x} {rs['newest']:x} {rs['tail']:x} {rs['full']:x} {rs['dense_base']:x}\n")
             for key in ("i_addr", "i_data", "w_addr", "w_data"):
                 for v in img[key]:
                     f.write(f"{v:x}\n")

@@ -36,7 +36,7 @@
 #     M0 = 12, C0 = 1, S = 11), Fig. 9b DW (weights H-multicast from each row's
 #     column-0 cluster, iacts unicast)
 # Vertical stride: PE(i, j) takes ifmap row i + U·j. U >= 2 for S = 11 because
-# the iact ring holds at most 9 segments (B5, ceil(S/U) <= 9; this project's
+# the iact sliding-window buffer holds at most 9 segments (B5, ceil(S/U) <= 9; this project's
 # limit, not the paper's).
 # Psum never goes horizontally (§III-C-3: no horizontal psum links):
 # check_psum_layout() rejects any psum chain with a horizontal step.

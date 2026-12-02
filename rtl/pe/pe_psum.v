@@ -92,23 +92,23 @@ module pe_psum (
     reg [`PSUM_DEPTH-1:0] row_valid;            // written in this window
 
     // ------------------------------------------------------- stage 6
-    wire          rd_c [0:L-1];                 // compute-phase read enable
+    wire          cmp_rd_en [0:L-1];                 // compute-phase read enable
     genvar l;
     generate
         for (l = 0; l < L; l = l + 1) begin : g_rd
-            assign rd_c[l] = in_valid && !in_gated[l];
+            assign cmp_rd_en[l] = in_valid && !in_gated[l];
         end
     endgenerate
 
     // ------------------------------------------------------- stage 7
     reg            s7_valid;
     reg [4:0]      s7_row  [0:L-1];
-    reg            s7_live [0:L-1];             // lane updates a psum
+    reg            s7_upd [0:L-1];             // lane updates a psum
 
     // writes of the previous cycle (forwarding source)
-    reg            fw_valid [0:L-1];
-    reg [4:0]      fw_row   [0:L-1];
-    reg [PW-1:0]   fw_data  [0:L-1];
+    reg            prev_wr_valid [0:L-1];
+    reg [4:0]      prev_wr_row   [0:L-1];
+    reg [PW-1:0]   prev_wr_data  [0:L-1];
 
     wire [PW-1:0]  ps_rdata [0:L-1];
     assign ps_rdata[0] = ps_rdata0;
@@ -118,10 +118,10 @@ module pe_psum (
     wire [PW-1:0]  new_val [0:L-1];
     generate
         for (l = 0; l < L; l = l + 1) begin : g_upd
-            wire hit0 = fw_valid[0] && fw_row[0] == s7_row[l];
-            wire hit1 = fw_valid[1] && fw_row[1] == s7_row[l];
-            assign old_val[l] = hit0 ? fw_data[0] :
-                                hit1 ? fw_data[1] :
+            wire prev_wr_hit0 = prev_wr_valid[0] && prev_wr_row[0] == s7_row[l];
+            wire prev_wr_hit1 = prev_wr_valid[1] && prev_wr_row[1] == s7_row[l];
+            assign old_val[l] = prev_wr_hit0 ? prev_wr_data[0] :
+                                prev_wr_hit1 ? prev_wr_data[1] :
                                 row_valid[s7_row[l]] ? ps_rdata[l] : {PW{1'b0}};
             // new_val[l] = old_val[l] + product: computed by mac_top (below)
         end
@@ -131,31 +131,31 @@ module pe_psum (
     always @(posedge clk) begin
         if (!rst_n) begin
             s7_valid <= 1'b0;
-            for (i = 0; i < L; i = i + 1) fw_valid[i] <= 1'b0;
+            for (i = 0; i < L; i = i + 1) prev_wr_valid[i] <= 1'b0;
             row_valid <= {`PSUM_DEPTH{1'b0}};
         end else begin
             s7_valid <= in_valid;
             for (i = 0; i < L; i = i + 1) begin
                 s7_row[i]  <= in_row[i*RW +: 5];
-                s7_live[i] <= in_valid && !in_gated[i];
-                fw_valid[i] <= s7_valid && s7_live[i];
-                fw_row[i]   <= s7_row[i];
-                fw_data[i]  <= new_val[i];
+                s7_upd[i] <= in_valid && !in_gated[i];
+                prev_wr_valid[i] <= s7_valid && s7_upd[i];
+                prev_wr_row[i]   <= s7_row[i];
+                prev_wr_data[i]  <= new_val[i];
             end
             if (win_clear)
                 row_valid <= {`PSUM_DEPTH{1'b0}};
             else
                 for (i = 0; i < L; i = i + 1)
-                    if (s7_valid && s7_live[i]) row_valid[s7_row[i]] <= 1'b1;
+                    if (s7_valid && s7_upd[i]) row_valid[s7_row[i]] <= 1'b1;
         end
     end
 
     assign busy = in_valid || s7_valid;
 
-    assign ps_we0    = s7_valid && s7_live[0];
+    assign ps_we0    = s7_valid && s7_upd[0];
     assign ps_waddr0 = s7_row[0];
     assign ps_wdata0 = new_val[0];
-    assign ps_we1    = s7_valid && s7_live[1];
+    assign ps_we1    = s7_valid && s7_upd[1];
     assign ps_waddr1 = s7_row[1];
     assign ps_wdata1 = new_val[1];
 
@@ -163,11 +163,11 @@ module pe_psum (
     reg        out_active;
     reg [4:0]  out_pair;                // next pair to read (rows 2k, 2k+1)
     reg        o_valid, o_last;
-    reg [4:0]  o_row0;
+    reg [4:0]  out_row_even;
 
     wire [5:0] n_pairs  = (cfg_m0 + 1'b1) >> 1;
     wire       out_fire = o_valid && psum_in_enable && psum_out_ready;
-    wire       out_rd   = out_active && ({1'b0, out_pair} < n_pairs) && (!o_valid || out_fire);
+    wire       out_rd_en   = out_active && ({1'b0, out_pair} < n_pairs) && (!o_valid || out_fire);
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -179,14 +179,14 @@ module pe_psum (
             if (out_start) begin
                 out_active <= 1'b1;
                 out_pair   <= 5'd0;
-            end else if (out_rd) begin
+            end else if (out_rd_en) begin
                 out_pair <= out_pair + 1'b1;
             end
 
-            if (out_rd) begin
+            if (out_rd_en) begin
                 o_valid <= 1'b1;
                 o_last  <= ({1'b0, out_pair} + 1'b1) == n_pairs;
-                o_row0  <= {out_pair[3:0], 1'b0};
+                out_row_even  <= {out_pair[3:0], 1'b0};
             end else if (out_fire) begin
                 o_valid <= 1'b0;
             end
@@ -199,8 +199,8 @@ module pe_psum (
     end
 
     // SPad output holds the pair while waiting for the handshake
-    wire [PW-1:0] loc0 = row_valid[o_row0]          ? ps_rdata0 : {PW{1'b0}};
-    wire [PW-1:0] loc1 = row_valid[o_row0 | 5'd1]   ? ps_rdata1 : {PW{1'b0}};
+    wire [PW-1:0] local_ps0 = row_valid[out_row_even]          ? ps_rdata0 : {PW{1'b0}};
+    wire [PW-1:0] local_ps1 = row_valid[out_row_even | 5'd1]   ? ps_rdata1 : {PW{1'b0}};
 
     // ------------------------------------------------------- mac_top
     // compute phase: acc_out = old psum (after forwarding) + product
@@ -214,7 +214,7 @@ module pe_psum (
         .a({in_iact, in_iact}),                         // SIMD-2: same iact, two weights
         .b(in_wght),
         .add_sel(out_active),
-        .acc_in(out_active ? {loc1, loc0} : {old_val[1], old_val[0]}),
+        .acc_in(out_active ? {local_ps1, local_ps0} : {old_val[1], old_val[0]}),
         .addend(psum_in_data),
         .acc_out(acc_out)
     );
@@ -228,9 +228,9 @@ module pe_psum (
     assign psum_out_last   = o_last;
 
     // ------------------------------------------------------- SPad read ports
-    assign ps_re0    = out_active ? out_rd : rd_c[0];
+    assign ps_re0    = out_active ? out_rd_en : cmp_rd_en[0];
     assign ps_raddr0 = out_active ? {out_pair[3:0], 1'b0} : in_row[0 +: 5];
-    assign ps_re1    = out_active ? out_rd : rd_c[1];
+    assign ps_re1    = out_active ? out_rd_en : cmp_rd_en[1];
     assign ps_raddr1 = out_active ? {out_pair[3:0], 1'b1} : in_row[RW +: 5];
 
 `ifndef SYNTHESIS

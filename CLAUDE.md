@@ -82,7 +82,7 @@ NCKU 電機系大學部專題（senior project）。目標：
 
 - 已完成（PE 級，testbench 全 PASS）：
   - 5 個 spad（`spad_1r1w` / `spad_2r1w` / `spad_psum`，Fig. 17 大小）
-  - `pe_load`（iact ring port）、`pe_control`（stage 1–5，7 級 pipeline，含 iact / weight 的 CSC column read；
+  - `pe_load`（iact sliding-window buffer）、`pe_control`（stage 1–5，7 級 pipeline，含 iact / weight 的 CSC column read；
     原本的 `csc_decode` 2026-12-01 併入 `pe_control`）
   - `pe_psum`（stage 6–7 + psum in/out）、`mac_top`（介面已凍結，INT8 placeholder）
   - `pe_top`：整個 PE 只靠 port 跑 1D conv，window 滑動一次換一段（§IV-A），對 `golden/conv.py`
@@ -156,24 +156,24 @@ rtl/
     precision_packer.v      spad entry ↔ MAC operand 的 bit slicing（多精度 pack/unpack）
     pe_control.v            PE 主控。Eyeriss v2 sparse PE 是 7 級 pipeline。
                             內含兩段 CSC column read（2026-12-01 由 csc_decode.v 併入）：
-                            iact 段（1 lane、ring）、weight 段（2 lane）；一個 request 讀一個 column，
+                            iact 段（1 lane、sliding window）、weight 段（2 lane）；一個 request 讀一個 column，
                             每拍吐一個 data word（row/data/gated）；空 column 不出 beat；含 dense mode。
                             做 stage 1–5，一級一拍（2026-10-14）：1 iact addr、2 iact data、
                             3 window 位置 p=k·C0U+r + weight addr、4 weight data、
                             5 psum 位址（count 累加）進 s5 暫存器 → mac_*。stage 6–7 在 pe_psum。
-                            window 滑動（2026-10-14，照 paper §IV-A 只換一段）：iact spad 是 ring，
+                            window 滑動（2026-10-14，照 paper §IV-A 只換一段）：iact spad 是 sliding-window buffer（`sw_*`，B47），
                             第 k 段在槽 (head+k) mod 9，k 當 sideband 算 window 位置。
     pe_psum.v               stage 6–7 中跟精度無關的部分：psum 讀寫（前一拍 forwarding、每列 valid bit
                             代替清零），算術全交給 mac_top（a = {iact, iact}, b = {w1, w0}）。
                             輸出：M0 個 psum 兩個一組，out = 本地 + 下面 PE 傳來的 psum（輸出時才加）。
     pe_load.v               PE 輸入 port（iact in / weight in，24b enable/ready，Table II）+ 2 格 FIFO。
-                            封包 = header {n_cols, fill[, reset]} + address beats + data beats（格式是本專題暫定，
+                            封包 = header {n_cols, n_words[, reset]} + address beats + data beats（格式是本專題暫定，
                             2026-10-14，之後可能改）；一拍寫一個 spad entry。
-                            iact = ring（9 槽 / 16 word）：封包接在 tail、drop 釋放最舊一段、
-                            live + 新段數 ≤ n_seg 才收 header、full 旗標標 16 word 的段
+                            iact = sliding-window buffer（9 槽 / 16 word，新段覆蓋已算完的段，不搬資料）：封包寫在 tail、drop 把 head 移過最舊一段、
+                            live + 新段數 ≤ n_seg 才收 header、`sw_full` 標 16 word 的段
     sync_fifo.v             小型同步 FIFO（PE I/O FIFO，深度參數）
     pe_top.v                整合 5 spad + 2 個 pe_load + pe_control + pe_psum；window FSM：RUN → DRAIN → OUT。
-                            window 啟動 = ring 有 n_seg 段 + 上次啟動後收過 iact 封包（fresh）+ weight 已載；
+                            window 啟動 = buffer 有 n_seg 段 + 上次啟動後收過 iact 封包（fresh）+ weight 已載；
                             算完就 drop 最舊段，OUT 期間載入下一段
   cluster/
     noc_local.v             router → PE 的 local NoC：每顆 PE 靜態聽一個 router，封包前的 routing beat

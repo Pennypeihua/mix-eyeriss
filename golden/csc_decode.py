@@ -92,11 +92,11 @@ def beats_from_words(words, lanes: int):
     return beats
 
 
-def column_beats_ring(ring, k, dense, dcw):
-    """iact ring (golden/pe_load.py IactRing): beats for window segment k.
+def column_beats_sw(sw, k, dense, dcw):
+    """iact sliding-window buffer (golden/pe_load.py IactSlidingWindow): beats for window segment k.
     Returns (slot, beats)."""
-    slot = ring.segment_range(k, dense, dcw)[0]
-    return slot, beats_from_words(ring.segment_words(k, dense, dcw), 1)
+    slot = sw.segment_range(k, dense, dcw)[0]
+    return slot, beats_from_words(sw.segment_words(k, dense, dcw), 1)
 
 
 def spad_walk(starts, words, fill, lanes: int):

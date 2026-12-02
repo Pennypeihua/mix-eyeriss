@@ -9,9 +9,9 @@
 // collect the MAC-side beats in order, then wait for win_done.
 // Back-pressure pattern rotates per case: 0 = mac_ready always 1,
 // 1 = mac_ready random 75 %.
-// Each case also sets the iact ring state (head / newest / tail / full /
+// Each case also sets the iact sliding-window state (head / newest / tail / full /
 // dbase): full-reload windows start at slot 0, the sliding-row cases use the
-// ring as golden/pe_load.py IactRing leaves it (head != 0, wrapping ranges,
+// buffer as golden/pe_load.py IactSlidingWindow leaves it (head != 0, wrapping ranges,
 // full slots, dense dbase != 0).
 //
 // Vector file format: see golden/pe_control.py (write_rtl_vectors).
@@ -32,11 +32,11 @@ module pe_control_tb;
     // config
     logic       iact_sparse_en, wght_sparse_en;
     logic [4:0] cfg_i_dense_col_words;
-    // iact ring state (pe_control's ring inputs), set per case from the vectors
-    logic [3:0] i_head, i_newest, i_tail, i_dbase;
-    logic [8:0] i_full;
-    logic [4:0] cfg_w_n_cols;
-    logic [6:0] cfg_w_fill, cfg_w_dense_col_words;
+    // iact sliding-window state (pe_control's sw_* inputs), set per case from the vectors
+    logic [3:0] sw_head, sw_newest, sw_tail, sw_dense_base;
+    logic [8:0] sw_full;
+    logic [4:0] wpkt_n_cols;
+    logic [6:0] wpkt_n_words, cfg_w_dense_col_words;
     logic [4:0] cfg_c0u, cfg_c0s;
     logic [3:0] cfg_n_seg;
 
@@ -222,7 +222,7 @@ module pe_control_tb;
         {ia_we, id_we, wa_we, wd_we} = 0;
         win_enable = 0; mac_ready = 1;
         {iact_sparse_en, wght_sparse_en} = 2'b11;
-        {i_head, i_newest, i_tail, i_dbase, i_full, cfg_i_dense_col_words, cfg_w_n_cols, cfg_w_fill,
+        {sw_head, sw_newest, sw_tail, sw_dense_base, sw_full, cfg_i_dense_col_words, wpkt_n_cols, wpkt_n_words,
          cfg_w_dense_col_words, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
@@ -245,10 +245,10 @@ module pe_control_tb;
                 read_case();
                 load_spads();
                 iact_sparse_en = c_isp;
-                i_head = c_head; i_newest = c_newest; i_tail = c_tail;
-                i_full = c_full; i_dbase = c_dbase;
+                sw_head = c_head; sw_newest = c_newest; sw_tail = c_tail;
+                sw_full = c_full; sw_dense_base = c_dbase;
                 cfg_i_dense_col_words = c_idcw;
-                wght_sparse_en = c_wsp; cfg_w_n_cols = c_wnc; cfg_w_fill = c_wfill;
+                wght_sparse_en = c_wsp; wpkt_n_cols = c_wnc; wpkt_n_words = c_wfill;
                 cfg_w_dense_col_words = c_wdcw;
                 cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_seg = c_nseg;
                 mode = n_cases % 2;

@@ -10,9 +10,9 @@
 # Packet format (this project's choice, 2026-10-14; the paper does not say how
 # the address vector reaches the PE; to be revisited):
 #   beat 0      header
-#                 iact  : [3:0] n_cols, [8:4] fill, [9] reset (new row: empty
-#                         the iact ring first)
-#                 weight: [4:0] n_cols, [11:5] fill
+#                 iact  : [3:0] n_cols, [8:4] n_words, [9] reset (new row: empty
+#                         the iact sliding-window buffer first)
+#                 weight: [4:0] n_cols, [11:5] n_words  (n_words is `fill` below)
 #   address     sparse only; iact 6 × 4b per beat, weight 3 × 7b per beat,
 #               element 0 in the low bits
 #   data        iact sparse : 2 × 12b pairs per beat (pair 0 in [11:0])
@@ -23,25 +23,29 @@
 #                             fixed to 0, §IV-A), whatever the beat carries.
 #                             No 3 × 8b weight beat: §III-C gives that only
 #                             for iacts (decided 2026-10-27)
-# n_cols / fill from the header replace the per-window config of the CSC
+# n_cols / n_words (fill) from the header replace the per-window config of the CSC
 # column reads in pe_control.
 # Unused fields in the last address / data beat are 0.
 # iact addresses in a packet are relative to the packet (first segment = 0).
 #
 # Window sliding (Eyeriss v2 §IV-A: the window slides by replacing the front
-# C0U segment with a new one) -- iact SPads as rings (this project's design):
-#   iact addr SPad = 9 segment slots, iact data SPad = 16 words, both circular.
-#   A packet appends its segments at the ring tail (slot wr_slot, word wr_word);
-#   its relative starts become ring words (wr_word + rel) mod 16.
+# C0U segment with a new one). The paper does not say where the new segment
+# goes; this project's sliding-window buffer: no data is moved, a new segment
+# overwrites a segment that has already been computed. head = slot of window
+# segment 0, tail = where the next packet is written; both return to 0 after
+# the last slot / word (iact addr SPad = 9 segment slots, iact data SPad = 16
+# words), so a segment's words may continue from word 15 to word 0.
+#   A packet writes its segments at the tail (slot wr_slot, word wr_word);
+#   its relative starts become data words (wr_word + rel) mod 16.
 #   First window of a row: one packet with reset = 1 and all ceil(S/U)
 #   segments; every later window: one packet with the one new segment.
 #   drop (window computed) frees the oldest segment (head slot).
 #   A header is taken only if live + n_cols <= n_seg (reset: n_cols <= n_seg),
-#   so the rings never hold more than one window -> same capacity rule as a
+#   so the buffer never holds more than one window -> same capacity rule as a
 #   full reload (window <= 16 words, <= 9 segments).
 #   Segment length = (next start - start) mod 16, the newest one ends at the
-#   ring tail; a 16-word segment would read as 0 -> per-slot `full` flag.
-#   Dense: no addresses; segment k of the window starts at dbase + k*C0U.
+#   tail; a 16-word segment would read as 0 -> per-slot `full` flag.
+#   Dense: no addresses; segment k of the window starts at dense_base + k*C0U.
 
 import random
 from pathlib import Path
@@ -111,8 +115,8 @@ def decode_packet(kind, beats, dense):
     return n_cols, fill, addrs, words
 
 
-class IactRing:
-    """iact addr / data SPads as rings (see the header comment)."""
+class IactSlidingWindow:
+    """iact addr / data SPads as a sliding-window buffer (see the header comment)."""
     SLOTS, WORDS = 9, 16
 
     def __init__(self):
@@ -122,7 +126,7 @@ class IactRing:
         self.addr = [0] * self.SLOTS
         self.data = [0] * self.WORDS
         self.full = [False] * self.SLOTS
-        self.head = self.wr_slot = self.wr_word = self.live = self.dbase = 0
+        self.head = self.wr_slot = self.wr_word = self.live = self.dense_base = 0
 
     @property
     def newest(self):
@@ -161,13 +165,13 @@ class IactRing:
         self.head = (self.head + 1) % self.SLOTS
         self.live -= 1
         if dense:
-            self.dbase = (self.dbase + dcw) % self.WORDS
+            self.dense_base = (self.dense_base + dcw) % self.WORDS
 
     def segment_range(self, k, dense, dcw):
         """(slot, first word, length) of window segment k."""
         slot = (self.head + k) % self.SLOTS
         if dense:
-            return slot, (self.dbase + k * dcw) % self.WORDS, dcw
+            return slot, (self.dense_base + k * dcw) % self.WORDS, dcw
         start = self.addr[slot]
         end = self.addr[(slot + 1) % self.SLOTS] if slot != self.newest else self.tail
         n = (end - start) % self.WORDS
@@ -199,7 +203,7 @@ def iact_row_packets(segments, n_seg, dense):
 
 # -----------------------------------------------------------------------------
 # Unit vectors for tb/unit/pe_load_tb.v (weight port only; the iact port is
-# a ring now, see write_ring_load_vectors), hex:
+# a sliding-window buffer, see write_sw_load_vectors), hex:
 #   C <dense> <n_beats> <n_cols> <fill> <n_addr>
 #   <n_beats beats>  <n_addr expected addr words>  <fill expected data words>
 # -----------------------------------------------------------------------------
@@ -232,26 +236,26 @@ def gen_cases(kind, rng, n_random=400):
 
 
 # -----------------------------------------------------------------------------
-# Ring loader vectors for tb/unit/pe_load_ring_tb.v (iact port), hex.
+# Sliding-window loader vectors for tb/unit/pe_load_sw_tb.v (iact port), hex.
 # One case = one sliding 1D-conv row:
 #   S <dense> <dcw> <n_seg> <n_events>
 #   events, each followed by the expected state:
 #     P <n_beats> + beats          (packet)     |   X   (drop)
-#     E <head> <newest> <tail> <live> <dbase> <full mask>
+#     E <head> <newest> <tail> <live> <dense_base> <full mask>
 #     A <n> + n lines <slot> <value>   live addr SPad entries (sparse)
 #     D <n> + n lines <word> <value>   live data SPad entries
 # Rows are chained, so every row after the first starts with a reset packet
 # while the previous row's segments are still live.
 # -----------------------------------------------------------------------------
-def _ring_state_lines(ring, dense, dcw):
-    lines = [f"E {ring.head:x} {ring.newest:x} {ring.tail:x} {ring.live:x} {ring.dbase:x} "
-             f"{sum(1 << i for i, f in enumerate(ring.full) if f):x}"]
+def _sw_state_lines(sw, dense, dcw):
+    lines = [f"E {sw.head:x} {sw.newest:x} {sw.tail:x} {sw.live:x} {sw.dense_base:x} "
+             f"{sum(1 << i for i, f in enumerate(sw.full) if f):x}"]
     addrs, words = [], []
-    for k in range(ring.live):
-        slot, start, n = ring.segment_range(k, dense, dcw)
+    for k in range(sw.live):
+        slot, start, n = sw.segment_range(k, dense, dcw)
         if not dense:
-            addrs.append((slot, ring.addr[slot]))
-        words += [((start + i) % ring.WORDS, ring.data[(start + i) % ring.WORDS]) for i in range(n)]
+            addrs.append((slot, sw.addr[slot]))
+        words += [((start + i) % sw.WORDS, sw.data[(start + i) % sw.WORDS]) for i in range(n)]
     lines.append(f"A {len(addrs):x}")
     lines += [f"{a:x} {v:x}" for a, v in addrs]
     lines.append(f"D {len(words):x}")
@@ -259,13 +263,13 @@ def _ring_state_lines(ring, dense, dcw):
     return lines
 
 
-def write_ring_load_vectors(out_dir, seed=0, n_rows=150):
+def write_sw_load_vectors(out_dir, seed=0, n_rows=150):
     rng = random.Random(seed)
-    path = Path(out_dir) / "pe_load_ring_vectors.hex"
-    ring = IactRing()
+    path = Path(out_dir) / "pe_load_sw_vectors.hex"
+    sw = IactSlidingWindow()
     n_pk = n_cases = 0
     with path.open("w") as f:
-        # directed first: 16-word sparse segments (ring_full), full 16-word windows
+        # directed first: 16-word sparse segments (sw_full), full 16-word windows
         directed = [(16, 1, False, 0.0)] * 4 + [(8, 2, False, 0.0)] * 2
         while n_cases < n_rows:
             if directed:
@@ -281,7 +285,7 @@ def write_ring_load_vectors(out_dir, seed=0, n_rows=150):
                      for _ in range(c0u)] for _ in range(n_seg + rng.randint(0, 8))]
             try:
                 pkts = iact_row_packets(segs, n_seg, dense)
-                trial = IactRing()
+                trial = IactSlidingWindow()
                 for e, pk in enumerate(pkts):
                     if e:
                         trial.drop(dense, c0u)
@@ -292,10 +296,10 @@ def write_ring_load_vectors(out_dir, seed=0, n_rows=150):
             ev = []
             for e, pk in enumerate(pkts):
                 if e:
-                    ring.drop(dense, c0u)
-                    ev.append(["X"] + _ring_state_lines(ring, dense, c0u))
-                ring.load(pk, dense, n_seg)
-                ev.append([f"P {len(pk):x}"] + [f"{b:x}" for b in pk] + _ring_state_lines(ring, dense, c0u))
+                    sw.drop(dense, c0u)
+                    ev.append(["X"] + _sw_state_lines(sw, dense, c0u))
+                sw.load(pk, dense, n_seg)
+                ev.append([f"P {len(pk):x}"] + [f"{b:x}" for b in pk] + _sw_state_lines(sw, dense, c0u))
                 n_pk += 1
             f.write(f"S {int(dense)} {c0u:x} {n_seg:x} {len(ev):x}\n")
             for lines in ev:
@@ -337,5 +341,5 @@ if __name__ == "__main__":
     out.mkdir(exist_ok=True)
     for path, n, nb in write_rtl_vectors(out):
         print(f"round trip PASS, wrote {n} packets / {nb} beats -> {path}")
-    path, n, npk = write_ring_load_vectors(out)
+    path, n, npk = write_sw_load_vectors(out)
     print(f"wrote {n} sliding rows / {npk} iact packets -> {path}")

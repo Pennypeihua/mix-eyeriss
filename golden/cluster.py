@@ -31,7 +31,7 @@
 #   a PE buffers up to PE_BUF beats it cannot write yet: the 2-entry input FIFO
 #     plus the beat register of pe_load (the header waits there for room);
 #   a PE writes the packet of window e once it has computed window e-1 (the
-#     ring holds one window; the oldest segment is dropped when the
+#     sliding-window buffer holds one window; the oldest segment is dropped when the
 #     computation ends); window 0 is the reset packet, always written;
 #   a PE computes window e once it has written that packet and its column has
 #     sent window e-1 out;

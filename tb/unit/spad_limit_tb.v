@@ -5,7 +5,7 @@
 // spad_limit_tb : the simulation-only SPad limit checks (Eyeriss v2 §IV-A,
 // Fig. 17): iact addr 9, iact data 16, weight addr 16, weight data 96, psum 32.
 // For each one: exactly at the limit raises nothing, one over raises the flag.
-// The iact data check also counts what is already in the ring.
+// The iact data check also counts what is already in the sliding-window buffer.
 //
 // Compile with -DSPAD_LIMIT_TEST so the modules keep running after the error.
 // Packet format: golden/pe_load.py (header, address beats, data beats).
@@ -19,18 +19,18 @@ module spad_limit_tb;
     // ------------------------------------------------------------ iact port
     logic        sparse_en = 1'b1, drop = 1'b0;
     logic [3:0]  cfg_n_seg = 4'd9;
-    logic [4:0]  cfg_dcw = 5'd0;
+    logic [4:0]  cfg_dense_seg_words = 5'd0;
     logic        i_enable = 1'b0;
     wire         i_ready;
     logic [23:0] i_data = '0;
 
     pe_load #(.IACT(1)) u_iact (
         .clk(clk), .rst_n(rst_n), .sparse_en(sparse_en), .en(1'b1), .clear(1'b0), .drop(drop),
-        .cfg_n_seg(cfg_n_seg), .cfg_dcw(cfg_dcw),
+        .cfg_n_seg(cfg_n_seg), .cfg_dense_seg_words(cfg_dense_seg_words),
         .in_enable(i_enable), .in_ready(i_ready), .in_data(i_data),
         .addr_we(), .addr_waddr(), .addr_wdata(), .data_we(), .data_waddr(), .data_wdata(),
-        .n_cols(), .fill(), .loaded(), .ld_idle(), .pkt_done(),
-        .ring_head(), .ring_newest(), .ring_tail(), .ring_live(), .ring_dbase(), .ring_full());
+        .n_cols(), .n_words(), .loaded(), .load_idle(), .pkt_done(),
+        .sw_head(), .sw_newest(), .sw_tail(), .sw_live(), .sw_dense_base(), .sw_full());
 
     // ------------------------------------------------------------ weight port
     logic        w_sparse = 1'b1;
@@ -40,11 +40,11 @@ module spad_limit_tb;
 
     pe_load #(.IACT(0)) u_wght (
         .clk(clk), .rst_n(rst_n), .sparse_en(w_sparse), .en(1'b1), .clear(1'b0), .drop(1'b0),
-        .cfg_n_seg(4'd0), .cfg_dcw(5'd0),
+        .cfg_n_seg(4'd0), .cfg_dense_seg_words(5'd0),
         .in_enable(w_enable), .in_ready(w_ready), .in_data(w_data),
         .addr_we(), .addr_waddr(), .addr_wdata(), .data_we(), .data_waddr(), .data_wdata(),
-        .n_cols(), .fill(), .loaded(), .ld_idle(), .pkt_done(),
-        .ring_head(), .ring_newest(), .ring_tail(), .ring_live(), .ring_dbase(), .ring_full());
+        .n_cols(), .n_words(), .loaded(), .load_idle(), .pkt_done(),
+        .sw_head(), .sw_newest(), .sw_tail(), .sw_live(), .sw_dense_base(), .sw_full());
 
     // ------------------------------------------------------------ psum
     logic [5:0]  cfg_m0 = 6'd1;
@@ -76,45 +76,45 @@ module spad_limit_tb;
 
     task automatic wait_idle(input logic iact);
         repeat (2) @(posedge clk);
-        while (!(iact ? u_iact.ld_idle : u_wght.ld_idle)) @(posedge clk);
+        while (!(iact ? u_iact.load_idle : u_wght.load_idle)) @(posedge clk);
         @(posedge clk);
     endtask
 
     // sparse iact: n_cols segments, words spread over them, all non-zero
-    task automatic iact_sparse(input integer n_cols, input integer fill, input logic rst_ring);
+    task automatic iact_sparse(input integer n_cols, input integer n_words, input logic hdr_reset);
         integer k, rel;
         logic [23:0] b;
-        send(1'b1, {14'b0, rst_ring, 5'(fill), 4'(n_cols)});
+        send(1'b1, {14'b0, hdr_reset, 5'(n_words), 4'(n_cols)});
         for (k = 0; k < n_cols; k = k + 6) begin             // 6 relative starts per beat
             b = '0;
             for (int j = 0; j < 6; j = j + 1)
-                if (k + j < n_cols) b[j*4 +: 4] = 4'((k + j) * fill / n_cols);
+                if (k + j < n_cols) b[j*4 +: 4] = 4'((k + j) * n_words / n_cols);
             send(1'b1, b);
         end
-        for (k = 0; k < fill; k = k + 2) send(1'b1, {12'h001, 12'h001});
+        for (k = 0; k < n_words; k = k + 2) send(1'b1, {12'h001, 12'h001});
         wait_idle(1'b1);
     endtask
 
-    task automatic iact_dense(input integer n_cols, input integer fill, input logic rst_ring);
+    task automatic iact_dense(input integer n_cols, input integer n_words, input logic hdr_reset);
         integer k;
-        send(1'b1, {14'b0, rst_ring, 5'(fill), 4'(n_cols)});
-        for (k = 0; k < fill; k = k + 3) send(1'b1, {8'd1, 8'd1, 8'd1});
+        send(1'b1, {14'b0, hdr_reset, 5'(n_words), 4'(n_cols)});
+        for (k = 0; k < n_words; k = k + 3) send(1'b1, {8'd1, 8'd1, 8'd1});
         wait_idle(1'b1);
     endtask
 
     // sparse weight: n_cols columns, starts 0, 1, 2 ... (words in words)
-    task automatic weight_packet(input integer n_cols, input integer fill);
+    task automatic weight_packet(input integer n_cols, input integer n_words);
         integer k;
         logic [23:0] b;
-        send(1'b0, {12'b0, 7'(fill), 5'(n_cols)});
+        send(1'b0, {12'b0, 7'(n_words), 5'(n_cols)});
         if (w_sparse)
             for (k = 0; k < n_cols; k = k + 3) begin          // 3 starts per beat
                 b = '0;
                 for (int j = 0; j < 3; j = j + 1)
-                    if (k + j < n_cols) b[j*7 +: 7] = 7'((k + j) < fill ? k + j : fill);
+                    if (k + j < n_cols) b[j*7 +: 7] = 7'((k + j) < n_words ? k + j : n_words);
                 send(1'b0, b);
             end
-        for (k = 0; k < fill; k = k + 1) send(1'b0, {12'h101, 12'h101});
+        for (k = 0; k < n_words; k = k + 1) send(1'b0, {12'h101, 12'h101});
         wait_idle(1'b0);
     endtask
 
@@ -190,7 +190,7 @@ module spad_limit_tb;
         expect_flag("iact data, 16 words, reset, 16 words", u_iact.sim_limit_error, 1'b0);
         restart();
         sparse_en = 1'b0;
-        cfg_dcw   = 5'd12;
+        cfg_dense_seg_words   = 5'd12;
         iact_dense(1, 12, 1'b1);
         expect_flag("iact data, dense 12 words", u_iact.sim_limit_error, 1'b0);
         iact_dense(1, 12, 1'b0);

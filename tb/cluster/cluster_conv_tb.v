@@ -100,7 +100,7 @@ module cluster_conv_tb;
     generate
         for (g = 0; g < 12; g = g + 1) begin : g_wl
             assign w_loaded[g] = dut.g_row[g/4].g_col[g%4].u_pe.w_loaded &&
-                                 dut.g_row[g/4].g_col[g%4].u_pe.w_idle_ld;
+                                 dut.g_row[g/4].g_col[g%4].u_pe.w_load_idle;
         end
         for (g = 0; g < 4; g = g + 1) begin : g_ps
             assign stale[g] = dut.u_glb.g_psum[g].u_bank.sim_stale;
@@ -130,7 +130,7 @@ module cluster_conv_tb;
                     2'd3:       st_out[g] = st_out[g] + 1;
                     default:
                         if (!(dut.g_row[g/4].g_col[g%4].u_pe.i_fresh &&
-                              dut.g_row[g/4].g_col[g%4].u_pe.i_live >= dut.g_row[g/4].g_col[g%4].u_pe.cfg_n_seg))
+                              dut.g_row[g/4].g_col[g%4].u_pe.sw_live >= dut.g_row[g/4].g_col[g%4].u_pe.cfg_n_seg))
                         begin
                             st_iwait[g] = st_iwait[g] + 1;
                             if (!st_started[g]) st_iwait0[g] = st_iwait0[g] + 1;
