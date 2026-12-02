@@ -31,20 +31,22 @@
 # Window sliding (Eyeriss v2 §IV-A: the window slides by replacing the front
 # C0U segment with a new one). The paper does not say where the new segment
 # goes; this project's sliding-window buffer: no data is moved, a new segment
-# overwrites a segment that has already been computed. head = slot of window
-# segment 0, tail = where the next packet is written; both return to 0 after
-# the last slot / word (iact addr SPad = 9 segment slots, iact data SPad = 16
+# overwrites a segment that has already been computed. Each segment has one
+# entry address[i] of the address vector (Fig. 16) in the iact address SPad;
+# i is called the address index here. head = address index of window segment
+# 0, tail = where the next packet is written; both return to 0 after the last
+# address index / word (iact addr SPad = 9 addresses, iact data SPad = 16
 # words), so a segment's words may continue from word 15 to word 0.
-#   A packet writes its segments at the tail (slot wr_slot, word wr_word);
+#   A packet writes its segments at the tail (address index wr_idx, word wr_word);
 #   its relative starts become data words (wr_word + rel) mod 16.
 #   First window of a row: one packet with reset = 1 and all ceil(S/U)
 #   segments; every later window: one packet with the one new segment.
-#   drop (window computed) frees the oldest segment (head slot).
+#   drop (window computed) frees the oldest segment (address index head).
 #   A header is taken only if live + n_cols <= n_seg (reset: n_cols <= n_seg),
 #   so the buffer never holds more than one window -> same capacity rule as a
 #   full reload (window <= 16 words, <= 9 segments).
 #   Segment length = (next start - start) mod 16, the newest one ends at the
-#   tail; a 16-word segment would read as 0 -> per-slot `full` flag.
+#   tail; a 16-word segment would read as 0 -> `full` flag per address index.
 #   Dense: no addresses; segment k of the window starts at dense_base + k*C0U.
 
 import random
@@ -117,20 +119,20 @@ def decode_packet(kind, beats, dense):
 
 class IactSlidingWindow:
     """iact addr / data SPads as a sliding-window buffer (see the header comment)."""
-    SLOTS, WORDS = 9, 16
+    ADDR_DEPTH, WORDS = 9, 16
 
     def __init__(self):
         self.clear()
 
     def clear(self):
-        self.addr = [0] * self.SLOTS
+        self.addr = [0] * self.ADDR_DEPTH
         self.data = [0] * self.WORDS
-        self.full = [False] * self.SLOTS
-        self.head = self.wr_slot = self.wr_word = self.live = self.dense_base = 0
+        self.full = [False] * self.ADDR_DEPTH
+        self.head = self.wr_idx = self.wr_word = self.live = self.dense_base = 0
 
     @property
     def newest(self):
-        return (self.wr_slot - 1) % self.SLOTS
+        return (self.wr_idx - 1) % self.ADDR_DEPTH
 
     @property
     def tail(self):
@@ -147,37 +149,37 @@ class IactSlidingWindow:
             self.clear()
         n_cols, fill, rel, words = decode_packet("iact", beats, dense)
         for i in range(n_cols):
-            slot = (self.wr_slot + i) % self.SLOTS
-            self.full[slot] = False
+            idx = (self.wr_idx + i) % self.ADDR_DEPTH
+            self.full[idx] = False
             if not dense:
-                self.addr[slot] = (self.wr_word + rel[i]) % self.WORDS
+                self.addr[idx] = (self.wr_word + rel[i]) % self.WORDS
         if not dense and n_cols and fill - rel[-1] == self.WORDS:
-            self.full[(self.wr_slot + n_cols - 1) % self.SLOTS] = True
+            self.full[(self.wr_idx + n_cols - 1) % self.ADDR_DEPTH] = True
         for i, w in enumerate(words):
             self.data[(self.wr_word + i) % self.WORDS] = w
         self.wr_word = (self.wr_word + fill) % self.WORDS
-        self.wr_slot = (self.wr_slot + n_cols) % self.SLOTS
+        self.wr_idx = (self.wr_idx + n_cols) % self.ADDR_DEPTH
         self.live += n_cols
-        assert self.live <= self.SLOTS
+        assert self.live <= self.ADDR_DEPTH
 
     def drop(self, dense, dcw):
         assert self.live > 0
-        self.head = (self.head + 1) % self.SLOTS
+        self.head = (self.head + 1) % self.ADDR_DEPTH
         self.live -= 1
         if dense:
             self.dense_base = (self.dense_base + dcw) % self.WORDS
 
     def segment_range(self, k, dense, dcw):
-        """(slot, first word, length) of window segment k."""
-        slot = (self.head + k) % self.SLOTS
+        """(address index, first word, length) of window segment k."""
+        idx = (self.head + k) % self.ADDR_DEPTH
         if dense:
-            return slot, (self.dense_base + k * dcw) % self.WORDS, dcw
-        start = self.addr[slot]
-        end = self.addr[(slot + 1) % self.SLOTS] if slot != self.newest else self.tail
+            return idx, (self.dense_base + k * dcw) % self.WORDS, dcw
+        start = self.addr[idx]
+        end = self.addr[(idx + 1) % self.ADDR_DEPTH] if idx != self.newest else self.tail
         n = (end - start) % self.WORDS
-        if n == 0 and self.full[slot]:
+        if n == 0 and self.full[idx]:
             n = self.WORDS
-        return slot, start, n
+        return idx, start, n
 
     def segment_words(self, k, dense, dcw):
         _, start, n = self.segment_range(k, dense, dcw)
@@ -242,7 +244,7 @@ def gen_cases(kind, rng, n_random=400):
 #   events, each followed by the expected state:
 #     P <n_beats> + beats          (packet)     |   X   (drop)
 #     E <head> <newest> <tail> <live> <dense_base> <full mask>
-#     A <n> + n lines <slot> <value>   live addr SPad entries (sparse)
+#     A <n> + n lines <address index> <value>   live addr SPad entries (sparse)
 #     D <n> + n lines <word> <value>   live data SPad entries
 # Rows are chained, so every row after the first starts with a reset packet
 # while the previous row's segments are still live.
@@ -252,9 +254,9 @@ def _sw_state_lines(sw, dense, dcw):
              f"{sum(1 << i for i, f in enumerate(sw.full) if f):x}"]
     addrs, words = [], []
     for k in range(sw.live):
-        slot, start, n = sw.segment_range(k, dense, dcw)
+        idx, start, n = sw.segment_range(k, dense, dcw)
         if not dense:
-            addrs.append((slot, sw.addr[slot]))
+            addrs.append((idx, sw.addr[idx]))
         words += [((start + i) % sw.WORDS, sw.data[(start + i) % sw.WORDS]) for i in range(n)]
     lines.append(f"A {len(addrs):x}")
     lines += [f"{a:x} {v:x}" for a, v in addrs]

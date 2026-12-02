@@ -45,9 +45,11 @@
 //   (dense zeros, count-overflow placeholders) fetch no weights.
 // Window sliding (§IV-A, 2026-10-14): the iact SPads are a sliding-window
 // buffer kept by pe_load (golden/pe_load.py IactSlidingWindow): a new segment
-// overwrites a segment already computed, no data is moved, and the slot /
-// word pointers return to 0 after slot 8 / word 15. Segment k of the window
-// is in slot (sw_head + k) mod 9.
+// overwrites a segment already computed, no data is moved. Each segment has
+// one entry address[i] of the address vector (Fig. 16); i is called the
+// address index. The address index / word pointers return to 0 after
+// address index 8 / word 15. Segment k of the window has address index
+// (sw_head + k) mod 9.
 //
 // win_enable / win_ready starts a window; win_done pulses once when every
 // segment has been requested and stages 1-5 are empty. That is at least two
@@ -76,10 +78,10 @@ module pe_control (
     input  wire [3:0]                  cfg_n_seg,              // segments per window, ceil(C0S / C0U)
 
     // ---- iact sliding-window buffer state (from the iact pe_load)
-    input  wire [3:0]                  sw_head,                 // slot of window segment 0
-    input  wire [3:0]                  sw_newest,               // newest live slot (its segment ends at sw_tail)
+    input  wire [3:0]                  sw_head,                 // address index of window segment 0
+    input  wire [3:0]                  sw_newest,               // address index of the newest segment (ends at sw_tail)
     input  wire [3:0]                  sw_tail,                 // iact data SPad word after the newest segment
-    input  wire [8:0]                  sw_full,                 // per slot: segment holds 16 words
+    input  wire [8:0]                  sw_full,                 // per address index: segment holds 16 words
     input  wire [3:0]                  sw_dense_base,                // dense iacts: first word of window segment 0
 
     // ---- weight packet header (from the weight pe_load; not config)
@@ -93,10 +95,10 @@ module pe_control (
 
     // ---- iact address SPad, 9 x 4b (read ports)
     output wire                        i_addr_re0,             // read enable, port 0 (address[c])
-    output wire [3:0]                  i_addr_raddr0,          // slot c
+    output wire [3:0]                  i_addr_raddr0,          // address index c
     input  wire [3:0]                  i_addr_rdata0,          // first data word of segment c
     output wire                        i_addr_re1,             // read enable, port 1 (address[c+1])
-    output wire [3:0]                  i_addr_raddr1,          // slot c + 1 (mod 9)
+    output wire [3:0]                  i_addr_raddr1,          // address index c + 1 (mod 9)
     input  wire [3:0]                  i_addr_rdata1,          // first data word of the next segment
     // ---- iact data SPad, 16 x 12b (read port)
     output wire                        i_data_re,              // read enable
@@ -136,11 +138,11 @@ module pe_control (
     assign win_ready = !win_busy;
     wire win_fire = win_enable && win_ready;
 
-    // segment k of the window sits in address SPad slot (sw_head + k) mod 9
+    // segment k of the window has address index (sw_head + k) mod 9
     wire        i_req_ready;
     wire        i_req_enable = win_busy && (next_seg < cfg_n_seg);
-    wire [4:0]  seg_slot_sum     = sw_head + next_seg;                      // <= 8 + 8
-    wire [3:0]  seg_slot       = seg_slot_sum >= 9 ? 4'(seg_slot_sum - 9) : seg_slot_sum[3:0];
+    wire [4:0]  seg_idx_sum = sw_head + next_seg;                      // <= 8 + 8
+    wire [3:0]  seg_idx     = seg_idx_sum >= 9 ? 4'(seg_idx_sum - 9) : seg_idx_sum[3:0];
     wire        i_req_fire   = i_req_enable && i_req_ready;
 
     always @(posedge clk) begin
@@ -174,9 +176,9 @@ module pe_control (
     wire [`ROW_W-1:0] i_out_row;                   // row r of the iact inside its segment
 
     // ---- sub-stage A, request side: is there an address[c+1] (else the
-    // segment ends at the buffer tail sw_tail), next slot, dense start word
-    wire       i_req_has_next = seg_slot != sw_newest;
-    wire [3:0] i_next_slot    = (seg_slot == 4'd8) ? 4'd0 : seg_slot + 1'b1;
+    // segment ends at the buffer tail sw_tail), next address index, dense start word
+    wire       i_req_has_next = seg_idx != sw_newest;
+    wire [3:0] i_next_idx     = (seg_idx == 4'd8) ? 4'd0 : seg_idx + 1'b1;
     wire [4:0] i_req_dense_start   = 5'((sw_dense_base + next_seg * cfg_i_dense_col_words) % 16);
 
     // ---- sub-stage A, address SPad reads (sparse only)
@@ -184,14 +186,14 @@ module pe_control (
     reg  i_a_valid;
     assign i_req_ready   = !i_a_valid || i_a_take;
     assign i_addr_re0    = i_req_fire && iact_sparse_en;
-    assign i_addr_raddr0 = seg_slot;
+    assign i_addr_raddr0 = seg_idx;
     assign i_addr_re1    = i_req_fire && iact_sparse_en && i_req_has_next;
-    assign i_addr_raddr1 = i_next_slot;
+    assign i_addr_raddr1 = i_next_idx;
 
     // ---- sub-stage A registers (request kept while the address SPad reads)
     reg [3:0] i_a_seg;                  // k of the requested segment
     reg       i_a_has_next;             // address[c+1] exists
-    reg       i_a_full;                 // slot holds 16 words
+    reg       i_a_full;                 // segment holds 16 words
     reg [4:0] i_a_dense_start;               // dense start word
 
     always @(posedge clk) begin
@@ -205,14 +207,14 @@ module pe_control (
         if (i_req_fire) begin
             i_a_seg      <= next_seg;
             i_a_has_next <= i_req_has_next;
-            i_a_full     <= sw_full[seg_slot];
+            i_a_full     <= sw_full[seg_idx];
             i_a_dense_start   <= i_req_dense_start;
         end
     end
 
     // ---- segment range from the address SPad outputs (held until A is
     // taken). The words may continue from 15 to 0: length = (end - start)
-    // mod 16; a full slot (sw_full) with length 0 holds 16 words.
+    // mod 16; a full segment (sw_full) with length 0 holds 16 words.
     wire [4:0] i_a_start = iact_sparse_en ? 5'(i_addr_rdata0) : i_a_dense_start;
     wire [4:0] i_a_end   = iact_sparse_en ? (i_a_has_next ? 5'(i_addr_rdata1) : 5'(sw_tail))
                                           : i_a_dense_start + cfg_i_dense_col_words;

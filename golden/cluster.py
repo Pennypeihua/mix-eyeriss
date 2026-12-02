@@ -27,7 +27,7 @@
 # Deadlock check (U17): check_deadlock() plays a send order beat by beat with
 # the rules of noc_local / pe_load / pe_top / the column chain:
 #   a router offers the next beat of its head packet; it leaves when every PE
-#     of the mask has a free input slot (noc_local, all at once);
+#     of the mask has a free input FIFO entry (noc_local, all at once);
 #   a PE buffers up to PE_BUF beats it cannot write yet: the 2-entry input FIFO
 #     plus the beat register of pe_load (the header waits there for room);
 #   a PE writes the packet of window e once it has computed window e-1 (the

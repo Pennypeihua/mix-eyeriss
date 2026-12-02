@@ -386,7 +386,7 @@ def gen_cases(rng, n_random=500):
 
 def _full_reload_sw(img):
     """Sliding-window state seen by pe_control when the window was written as one packet
-    from slot 0 / word 0 (the gen_cases images)."""
+    from address index 0 / word 0 (the gen_cases images)."""
     n, fill = img["i_n_cols"], img["i_fill"]
     full = 0
     if img["i_sparse"] and n and fill - img["i_addr"][-1] == 16:
@@ -397,7 +397,7 @@ def _full_reload_sw(img):
 def gen_sw_cases(rng, n_rows=60):
     """Sliding rows through the iact sw (golden/pe_load.py IactSlidingWindow): each case
     is one window, with the sw as it is after the previous windows' drops and
-    the new packet -- head != 0, data ranges wrapping past word 15, full slots,
+    the new packet -- head != 0, data ranges wrapping past word 15, full segments,
     dense dense_base != 0. Replaces the old csc_decode_sw_tb coverage."""
     from pe_load import IactSlidingWindow, iact_row_packets
     cases = []

@@ -16,7 +16,7 @@ module spad_weight_addr #(
     input  wire             clk,            // PE clock
     // ---- write port (from pe_load)
     input  wire             we,             // write enable
-    input  wire [AW-1:0]    waddr,          // entry (column / slot)
+    input  wire [AW-1:0]    waddr,          // address index (weight column)
     input  wire [WIDTH-1:0] wdata,          // start address of that column
     // ---- read port 0 (from pe_control): address[c]
     input  wire             re0,            // read enable

@@ -68,7 +68,7 @@ def csc_encode_columns(cols, count_bits: int = COUNT_BITS, dense: bool = False) 
                 run += 1
                 continue
             while run > max_count:
-                # placeholder covers max_count zeros + its own (zero) slot
+                # placeholder covers max_count zeros + its own (zero) position
                 out.data.append(0)
                 out.count.append(max_count)
                 run -= max_count + 1

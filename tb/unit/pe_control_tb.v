@@ -10,9 +10,9 @@
 // Back-pressure pattern rotates per case: 0 = mac_ready always 1,
 // 1 = mac_ready random 75 %.
 // Each case also sets the iact sliding-window state (head / newest / tail / full /
-// dbase): full-reload windows start at slot 0, the sliding-row cases use the
+// dbase): full-reload windows start at address index 0, the sliding-row cases use the
 // buffer as golden/pe_load.py IactSlidingWindow leaves it (head != 0, wrapping ranges,
-// full slots, dense dbase != 0).
+// full segments, dense dbase != 0).
 //
 // Vector file format: see golden/pe_control.py (write_rtl_vectors).
 // Generate first:  python golden/pe_control.py

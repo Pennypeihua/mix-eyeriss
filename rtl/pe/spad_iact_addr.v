@@ -3,21 +3,21 @@
 
 // -----------------------------------------------------------------------------
 // spad_iact_addr : 9 × 4b, iact address vector: the start data word of each
-// segment (CSC column, §IV-A), one slot per segment of the sliding-window
-// buffer (pe_load). The newest segment ends at the buffer tail (sw_tail), see
+// segment (CSC column, §IV-A), entry i = address[i] of the address vector
+// (Fig. 16), one per segment of the sliding-window buffer (pe_load). The newest segment ends at the buffer tail (sw_tail), see
 // golden/csc_encode.py.
 // Size: Eyeriss v2 Fig. 17 / Table IV. 2R1W, behaviour: see spad_2r1w.v.
 // -----------------------------------------------------------------------------
 
 module spad_iact_addr #(
-    parameter DEPTH = 9,                    // segment slots
+    parameter DEPTH = 9,                    // address vector entries
     parameter WIDTH = 4,                    // bits per entry
     parameter AW    = $clog2(DEPTH)         // address width
 ) (
     input  wire             clk,            // PE clock
     // ---- write port (from pe_load)
     input  wire             we,             // write enable
-    input  wire [AW-1:0]    waddr,          // entry (column / slot)
+    input  wire [AW-1:0]    waddr,          // address index (segment)
     input  wire [WIDTH-1:0] wdata,          // start address of that column
     // ---- read port 0 (from pe_control): address[c]
     input  wire             re0,            // read enable
