@@ -35,7 +35,8 @@ module pe_conv1d_tb;
     logic [3:0] sw_head = 4'd0, sw_newest, sw_tail, sw_dense_base = 4'd0;
     logic [8:0] sw_full;
     logic [4:0] wpkt_n_cols;
-    logic [6:0] wpkt_n_words, cfg_w_dense_col_words;
+    logic [6:0] wpkt_n_words;
+    logic [5:0] cfg_m0;
     logic [4:0] cfg_c0u, cfg_c0s;
     logic [3:0] cfg_n_seg;
 
@@ -240,7 +241,7 @@ module pe_conv1d_tb;
         win_enable = 0; mac_ready = 1;
         {iact_sparse_en, wght_sparse_en} = 2'b11;
         {sw_newest, sw_tail, sw_full, wpkt_n_cols, wpkt_n_words,
-         cfg_w_dense_col_words, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
+         cfg_m0, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
             vec_file = "build/pe_conv1d_vectors.hex";
@@ -261,7 +262,12 @@ module pe_conv1d_tb;
                 // weights: once per row
                 load_weights();
                 wght_sparse_en = c_wsp; wpkt_n_cols = c_wnc; wpkt_n_words = c_wfill;
-                cfg_w_dense_col_words = c_wdcw;
+                cfg_m0 = c_m0;
+                // dense weights: words per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
+                if (!c_wsp && c_wdcw != (c_m0 + 1) / 2) begin
+                    $display("ERROR row %0d: dense w_dcw %0d != ceil(m0 / 2), m0 %0d", n_rows, c_wdcw, c_m0);
+                    n_err = n_err + 1;
+                end
                 cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_seg = c_nseg;
 
                 for (int e = 0; e < c_E; e = e + 1) begin

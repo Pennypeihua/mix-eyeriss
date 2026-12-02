@@ -59,7 +59,7 @@ def pe_window_ops(segments, W, c0u, c0s, iact_dense=False, wght_dense=False):
                   i_dcw=i_dcw or 0, i_addr=[] if iact_dense else i_starts, i_data=i_words,
                   w_sparse=int(not wght_dense), w_n_cols=len(w_starts), w_fill=w_fill,
                   w_dcw=w_dcw or 0, w_addr=[] if wght_dense else w_starts, w_data=w_words,
-                  c0u=c0u, c0s=c0s, n_seg=n_seg)
+                  c0u=c0u, c0s=c0s, n_seg=n_seg, m0=m0)
     return images, ops
 
 
@@ -85,7 +85,7 @@ def psums_dense(segments, W, c0u, c0s):
 # RTL vectors for tb/unit/pe_control_tb.v (hex, one item per line):
 #   C i_sparse i_n_cols i_fill i_dcw w_sparse w_n_cols w_fill w_dcw c0u c0s n_seg
 #     n_iaddr n_idata n_waddr n_wdata n_ops
-#     sw_head sw_newest sw_tail sw_full(9b mask) sw_dense_base
+#     sw_head sw_newest sw_tail sw_full(9b mask) sw_dense_base m0
 #   <iact addr words> <iact data words> <weight addr words> <weight data words>
 #   (sliding-row cases: the 9 addr / 16 data words are the whole iact buffer)
 #   <n_ops lines> iact(8b) then per lane: row weight(8b) gated
@@ -459,7 +459,8 @@ def write_rtl_vectors(out_dir, seed=0):
                 "w_dcw", "c0u", "c0s", "n_seg")) +
                 f" {len(img['i_addr']):x} {len(img['i_data']):x} {len(img['w_addr']):x}"
                 f" {len(img['w_data']):x} {len(ops):x}" +
-                f" {rs['head']:x} {rs['newest']:x} {rs['tail']:x} {rs['full']:x} {rs['dense_base']:x}\n")
+                f" {rs['head']:x} {rs['newest']:x} {rs['tail']:x} {rs['full']:x} {rs['dense_base']:x}"
+                f" {img['m0']:x}\n")
             for key in ("i_addr", "i_data", "w_addr", "w_data"):
                 for v in img[key]:
                     f.write(f"{v:x}\n")

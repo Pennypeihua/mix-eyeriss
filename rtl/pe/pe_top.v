@@ -56,11 +56,10 @@ module pe_top (
     // ---- per-layer config (stable from window start to win_done)
     input  wire                        iact_sparse_en,         // 1: iacts in CSC, 0: dense
     input  wire                        wght_sparse_en,         // 1: weights in CSC, 0: dense
-    input  wire [6:0]                  cfg_w_dense_col_words,  // weight dense: words per weight column
     input  wire [4:0]                  cfg_c0u,                // C0 x U: iacts per segment; dense: also words per segment
     input  wire [4:0]                  cfg_c0s,                // C0 x S: iacts per window
     input  wire [3:0]                  cfg_n_seg,              // segments per window, ceil(S/U)
-    input  wire [5:0]                  cfg_m0,                 // M0: output channels = psums (1 .. 32)
+    input  wire [5:0]                  cfg_m0,                 // M0: output channels = psums (1 .. 32); dense weights: ceil(M0/2) words per column
     input  wire [1:0]                  cfg_mode,               // `MODE_*, only INT8 implemented
     input  wire                        iact_signed,            // iacts signed (weights always signed)
 
@@ -238,8 +237,7 @@ module pe_top (
         .iact_sparse_en(iact_sparse_en),
         .sw_head(sw_head), .sw_newest(sw_newest), .sw_tail(sw_tail), .sw_full(sw_full), .sw_dense_base(sw_dense_base),
         .wght_sparse_en(wght_sparse_en), .wpkt_n_cols(w_n_cols), .wpkt_n_words(w_n_words),
-        .cfg_w_dense_col_words(cfg_w_dense_col_words),
-        .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_seg(cfg_n_seg),
+        .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_seg(cfg_n_seg), .cfg_m0(cfg_m0),
         .win_enable(win_fire), .win_ready(pc_win_ready), .win_done(pc_win_done),
         .i_addr_re0(i_addr_re0), .i_addr_raddr0(i_addr_raddr0), .i_addr_rdata0(i_addr_rdata0),
         .i_addr_re1(i_addr_re1), .i_addr_raddr1(i_addr_raddr1), .i_addr_rdata1(i_addr_rdata1),

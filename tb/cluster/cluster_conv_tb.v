@@ -52,7 +52,6 @@ module cluster_conv_tb;
     logic [7:0]   chain = '0;
     logic [11:0]  pe_isp = '0, pe_wsp = '0, pe_sgn = '0;
     logic [59:0]  pe_c0u = '0, pe_c0s = '0;
-    logic [83:0]  pe_wdcw = '0;
     logic [47:0]  pe_nseg = '0;
     logic [71:0]  pe_m0 = '0;
     logic [23:0]  pe_mode = '0;
@@ -90,7 +89,7 @@ module cluster_conv_tb;
         .mesh_psum_out_enable(), .mesh_psum_out_ready(4'hf), .mesh_psum_out_data(),
         .cfg_iact_listen(listen), .cfg_chain_len(chain),
         .cfg_pe_iact_sparse(pe_isp), .cfg_pe_wght_sparse(pe_wsp),
-        .cfg_pe_w_dcw(pe_wdcw), .cfg_pe_c0u(pe_c0u), .cfg_pe_c0s(pe_c0s), .cfg_pe_n_seg(pe_nseg),
+        .cfg_pe_c0u(pe_c0u), .cfg_pe_c0s(pe_c0s), .cfg_pe_n_seg(pe_nseg),
         .cfg_pe_m0(pe_m0), .cfg_pe_mode(pe_mode), .cfg_pe_iact_signed(pe_sgn));
 
     // ------------------------------------------------------------- monitors
@@ -271,9 +270,10 @@ module cluster_conv_tb;
         used_rows = R;
         // dense iacts: words per segment come from cfg_c0u (vector field i_dcw must match)
         if (!isp[0] && idcw != c0u) fail($sformatf("dense i_dcw %0d != c0u %0d", idcw, c0u));
+        // dense weights: words per column come from cfg_m0 (vector field w_dcw must be ceil(M / 2))
+        if (!wsp[0] && wdcw != (M + 1) / 2) fail($sformatf("dense w_dcw %0d != ceil(M / 2), M %0d", wdcw, M));
         for (p = 0; p < 12; p = p + 1) begin
             pe_isp[p] = isp[0];  pe_wsp[p] = wsp[0];  pe_sgn[p] = sgn[0];
-            pe_wdcw[p*7 +: 7] = wdcw[6:0];
             pe_c0u[p*5 +: 5] = c0u[4:0];    pe_c0s[p*5 +: 5] = c0s[4:0];
             pe_nseg[p*4 +: 4] = nseg[3:0];  pe_m0[p*6 +: 6] = M[5:0];  pe_mode[p*2 +: 2] = `MODE_INT8;
         end

@@ -64,7 +64,7 @@ module pe_board_selftest #(
 
     // ---------------------------------------------------- per-row config
     reg        wght_sparse_en, iact_sparse_en, iact_signed;
-    reg  [6:0] cfg_w_dense_col_words;
+    reg  [6:0] rom_w_dcw;              // ROM field kept (golden/pe_board_rom.py); pe_top uses cfg_m0
     reg  [4:0] rom_i_dcw;              // ROM field kept (golden/pe_board_rom.py); pe_top uses cfg_c0u
     reg  [4:0] cfg_c0u, cfg_c0s, cfg_e;
     reg  [3:0] cfg_n_seg;
@@ -90,11 +90,11 @@ module pe_board_selftest #(
     always @(posedge clk) begin
         if (!rst_n) begin
             st <= ST_LOAD;
-            {wght_sparse_en, cfg_w_dense_col_words, iact_sparse_en, rom_i_dcw,
+            {wght_sparse_en, rom_w_dcw, iact_sparse_en, rom_i_dcw,
              cfg_c0u, cfg_c0s, cfg_n_seg, cfg_m0, iact_signed, cfg_e} <= 40'd0;
         end else case (st)
             ST_LOAD: begin
-                {wght_sparse_en, cfg_w_dense_col_words, iact_sparse_en, rom_i_dcw,
+                {wght_sparse_en, rom_w_dcw, iact_sparse_en, rom_i_dcw,
                  cfg_c0u, cfg_c0s, cfg_n_seg, cfg_m0, iact_signed, cfg_e} <= row_data;
                 st <= ST_START;
             end
@@ -209,7 +209,7 @@ module pe_board_selftest #(
     pe_top u_pe (
         .clk(clk), .rst_n(rst_n),
         .iact_sparse_en(iact_sparse_en),
-        .wght_sparse_en(wght_sparse_en), .cfg_w_dense_col_words(cfg_w_dense_col_words),
+        .wght_sparse_en(wght_sparse_en),
         .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_seg(cfg_n_seg), .cfg_m0(cfg_m0),
         .cfg_mode(`MODE_INT8), .iact_signed(iact_signed),
         .iact_in_enable(a_enable && a_iact),  .iact_in_ready(iact_in_ready),

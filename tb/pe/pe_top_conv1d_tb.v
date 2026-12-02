@@ -29,7 +29,6 @@ module pe_top_conv1d_tb;
 
     // per-layer config
     logic       iact_sparse_en, wght_sparse_en, iact_signed;
-    logic [6:0] cfg_w_dense_col_words;
     logic [4:0] cfg_c0u, cfg_c0s;
     logic [3:0] cfg_n_seg;
     logic [5:0] cfg_m0;
@@ -184,7 +183,7 @@ module pe_top_conv1d_tb;
         iact_in_enable = 0; wght_in_enable = 0; iact_in_data = 0; wght_in_data = 0;
         win_enable = 0; psum_in_enable = 0; psum_in_data = 0; psum_out_ready = 1;
         {iact_sparse_en, wght_sparse_en, iact_signed} = 3'b111;
-        {cfg_w_dense_col_words, cfg_c0u, cfg_c0s, cfg_n_seg, cfg_m0} = 0;
+        {cfg_c0u, cfg_c0s, cfg_n_seg, cfg_m0} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
             vec_file = "build/pe_top_conv1d_vectors.hex";
@@ -205,7 +204,12 @@ module pe_top_conv1d_tb;
                 n_out = (c_m0 + 1) / 2;
                 read_row();
                 // per-layer config (all windows of a row share it)
-                wght_sparse_en = c_wsp; cfg_w_dense_col_words = c_wdcw;
+                wght_sparse_en = c_wsp;
+                // dense weights: words per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
+                if (!c_wsp && c_wdcw != (c_m0 + 1) / 2) begin
+                    $display("ERROR row %0d: dense w_dcw %0d != ceil(m0 / 2), m0 %0d", n_rows, c_wdcw, c_m0);
+                    n_err = n_err + 1;
+                end
                 iact_sparse_en = w_isp;
                 // dense iacts: words per segment come from cfg_c0u (vector field i_dcw must match)
                 if (!w_isp && w_idcw != c_c0u) begin

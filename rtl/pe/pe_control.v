@@ -71,7 +71,7 @@ module pe_control (
     // ---- per-layer config (stable from win start to win_done)
     input  wire                        iact_sparse_en,         // 1: iacts in CSC format, 0: dense (§IV-A end)
     input  wire                        wght_sparse_en,         // 1: weights in CSC format, 0: dense
-    input  wire [6:0]                  cfg_w_dense_col_words,  // dense weights: words per column, ceil(M0 / 2)
+    input  wire [5:0]                  cfg_m0,                 // M0: output channels (dense weights: ceil(M0 / 2) words per column)
     input  wire [4:0]                  cfg_c0u,                // iacts per segment (C0 x U); dense: also words per segment
     input  wire [4:0]                  cfg_c0s,                // iacts per window (C0 x S)
     input  wire [3:0]                  cfg_n_seg,              // segments per window, ceil(C0S / C0U)
@@ -320,7 +320,9 @@ module pe_control (
     // column ends at the weight packet's n_words), next column, dense start word
     wire       w_req_has_next = ({1'b0, w_req_col} + 1'b1) < wpkt_n_cols;
     wire [3:0] w_next_col     = w_req_col + 1'b1;
-    wire [6:0] w_req_dense_start   = w_req_col * cfg_w_dense_col_words;
+    // dense weights: a column of M0 weights takes ceil(M0 / 2) words (SIMD = 2, §IV-B)
+    wire [6:0] w_dense_col_words   = 7'((cfg_m0 + 1'b1) >> 1);
+    wire [6:0] w_req_dense_start   = w_req_col * w_dense_col_words;
 
     // ---- sub-stage A, address SPad reads (sparse only)
     wire w_a_take;                      // sub-stage B takes A this cycle
@@ -354,8 +356,8 @@ module pe_control (
     // ---- column range from the address SPad outputs (held until A is taken)
     wire [6:0] w_a_start = wght_sparse_en ? w_addr_rdata0 : w_a_dense_start;
     wire [6:0] w_a_end   = wght_sparse_en ? (w_a_has_next ? w_addr_rdata1 : wpkt_n_words)
-                                          : w_a_dense_start + cfg_w_dense_col_words;
-    wire [6:0] w_a_words   = !wght_sparse_en ? cfg_w_dense_col_words : w_a_end - w_a_start;
+                                          : w_a_dense_start + w_dense_col_words;
+    wire [6:0] w_a_words   = !wght_sparse_en ? w_dense_col_words : w_a_end - w_a_start;
 
     // ---- sub-stage B: one weight data SPad read per cycle. The first word of
     // a column is read straight from A (no bubble between columns).

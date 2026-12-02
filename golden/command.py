@@ -3,7 +3,7 @@
 # the layer command (docs/step6-command-fields.md, B42), its checks, and the
 # off-chip streams the controller expects.
 #
-# Command: layer fields (54b) + per cluster fields (37b), shifted in bit 0
+# Command: layer fields (47b) + per cluster fields (37b), shifted in bit 0
 # first (scan chain, Eyeriss v1 JSSC 2017 §II-B; one command per layer,
 # Eyeriss v2 §II). Field order and widths: LAYER_FIELDS / CLUSTER_FIELDS.
 # T, P, W widths are provisional (B24).
@@ -37,12 +37,12 @@ from noc_local import deliver
 from pe_load import KINDS
 
 MODE_INT8 = 2
-LAYER_FIELDS = [("isp", 1), ("wsp", 1), ("wdcw", 7), ("c0u", 5), ("c0s", 5), ("nseg", 4),
+LAYER_FIELDS = [("isp", 1), ("wsp", 1), ("c0u", 5), ("c0s", 5), ("nseg", 4),
                 ("m0", 6), ("mode", 2), ("sgn", 1), ("P", 4), ("T", 8), ("W", 9), ("bias_en", 1)]
 CLUSTER_FIELDS = [("listen", 2, 12), ("imode", 2, 3), ("wmode", 1, 3), ("chain", 2, 1), ("role", 2, 1)]
 G_W = sum(w for _, w in LAYER_FIELDS)
 C_W = sum(w * n for _, w, n in CLUSTER_FIELDS)
-assert (G_W, C_W) == (54, 37)
+assert (G_W, C_W) == (47, 37)
 
 ALONE, START, MID, END = range(4)
 ROLE_NAMES = ("standalone", "start", "middle", "end")
@@ -192,6 +192,9 @@ def fields(rec):
     # dense iacts: one iact per word, so the words per segment are C0U; the
     # PE takes both from c0u (no separate field, 2026-12-02)
     _need(c0["isp"] or c0["idcw"] == c0["c0u"], f"dense iact words per segment {c0['idcw']} != c0u {c0['c0u']}")
+    # dense weights: a column of m0 weights takes ceil(m0 / 2) words (SIMD = 2,
+    # §IV-B); the PE derives it from m0 (no separate field, 2026-12-02)
+    _need(c0["wsp"] or c0["wdcw"] == -(-c0["M"] // 2), f"dense weight words per column {c0['wdcw']} != ceil(m0 / 2)")
     W, m0 = c0["words"], c0["M"]
     _need(1 <= W <= PSUM["depth"], f"W = {W} must be 1..{PSUM['depth']} (B23)")
     _need(rec["M"] % T == 0 and rec["M"] // T == m0, f"M = {rec['M']}, T = {T}, m0 = {m0}: M must be T * m0")
@@ -216,7 +219,7 @@ def fields(rec):
             for q, pc in enumerate(tl["passes"]):
                 for s in pc[k][1]:
                     _need(len(s) <= IACT["depth"] and len(s) < 1 << LEN_W, f"iact stream of {len(s)} words")
-    lay = dict(isp=c0["isp"], wsp=c0["wsp"], wdcw=c0["wdcw"], c0u=c0["c0u"], c0s=c0["c0s"],
+    lay = dict(isp=c0["isp"], wsp=c0["wsp"], c0u=c0["c0u"], c0s=c0["c0s"],
                nseg=c0["nseg"], m0=m0, mode=MODE_INT8, sgn=c0["sgn"], P=P, T=T, W=W, bias_en=bias_en)
     per = [dict(listen=c["listen"], imode=c["imode"], wmode=c["wmode"], chain=[c["chain"][0]], role=[ro])
            for c, ro in zip(cls, roles)]
