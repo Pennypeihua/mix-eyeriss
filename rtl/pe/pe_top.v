@@ -18,7 +18,7 @@
 //
 // Inputs (pe_load, golden/pe_load.py): iact in / weight in, 24b enable/ready
 // (Eyeriss v2 Table II), 2-entry FIFO each, one load packet = header
-// {n_cols, n_words} + address beats + data beats. n_cols / n_words come from
+// {pkt_n_segment, n_words} + address beats + data beats. pkt_n_segment / n_words come from
 // the header, not from config.
 // Window sliding (Eyeriss v2 §IV-A, 2026-10-14): the iact SPads are a
 // sliding-window buffer (pe_load, sw_*): a new segment overwrites a segment
@@ -175,7 +175,7 @@ module pe_top (
 
     // ---------------------------------------------------------- input ports
     // weight packet header, used by pe_control's weight CSC column read
-    wire [4:0] w_n_cols;
+    wire [4:0] w_pkt_n_segment;
     wire [6:0] w_n_words;
 
     // iact in: sliding-window buffer; the oldest segment is dropped when a
@@ -187,7 +187,8 @@ module pe_top (
         .in_enable(iact_in_enable), .in_ready(iact_in_ready), .in_data(iact_in_data),
         .addr_we(i_addr_we), .addr_waddr(i_addr_waddr), .addr_wdata(i_addr_wdata),
         .data_we(i_data_we), .data_waddr(i_data_waddr), .data_wdata(i_data_wdata),
-        .n_cols(), .n_words(), .loaded(), .load_idle(), .pkt_done(i_pkt_done),   // iact: n_cols / n_words not used (sw_* state instead)
+        // iact: pkt_n_segment / n_words not used (sw_* state instead)
+        .pkt_n_segment(), .n_words(), .loaded(), .load_idle(), .pkt_done(i_pkt_done),
         .sw_head(sw_head), .sw_newest(sw_newest), .sw_tail(sw_tail),
         .sw_live(sw_live), .sw_dense_base(sw_dense_base), .sw_full(sw_full));
 
@@ -199,7 +200,8 @@ module pe_top (
         .in_enable(wght_in_enable), .in_ready(wght_in_ready), .in_data(wght_in_data),
         .addr_we(w_addr_we), .addr_waddr(w_addr_waddr), .addr_wdata(w_addr_wdata),
         .data_we(w_data_we), .data_waddr(w_data_waddr), .data_wdata(w_data_wdata),
-        .n_cols(w_n_cols), .n_words(w_n_words), .loaded(w_loaded), .load_idle(w_load_idle), .pkt_done(w_pkt_done),
+        .pkt_n_segment(w_pkt_n_segment), .n_words(w_n_words),
+        .loaded(w_loaded), .load_idle(w_load_idle), .pkt_done(w_pkt_done),
         .sw_head(), .sw_newest(), .sw_tail(), .sw_live(), .sw_dense_base(), .sw_full());   // weights: no sliding window
 
     // window state transitions; win_done pulses when the psums are out
@@ -236,7 +238,7 @@ module pe_top (
         .clk(clk), .rst_n(rst_n),
         .iact_sparse_en(iact_sparse_en),
         .sw_head(sw_head), .sw_newest(sw_newest), .sw_tail(sw_tail), .sw_full(sw_full), .sw_dense_base(sw_dense_base),
-        .wght_sparse_en(wght_sparse_en), .wpkt_n_cols(w_n_cols), .wpkt_n_words(w_n_words),
+        .wght_sparse_en(wght_sparse_en), .wpkt_n_segment(w_pkt_n_segment), .wpkt_n_words(w_n_words),
         .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_seg(cfg_n_seg), .cfg_m0(cfg_m0),
         .win_enable(win_fire), .win_ready(pc_win_ready), .win_done(pc_win_done),
         .i_addr_re0(i_addr_re0), .i_addr_raddr0(i_addr_raddr0), .i_addr_rdata0(i_addr_rdata0),

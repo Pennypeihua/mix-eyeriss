@@ -29,7 +29,7 @@ module spad_limit_tb;
         .cfg_n_seg(cfg_n_seg), .cfg_c0u(cfg_c0u),
         .in_enable(i_enable), .in_ready(i_ready), .in_data(i_data),
         .addr_we(), .addr_waddr(), .addr_wdata(), .data_we(), .data_waddr(), .data_wdata(),
-        .n_cols(), .n_words(), .loaded(), .load_idle(), .pkt_done(),
+        .pkt_n_segment(), .n_words(), .loaded(), .load_idle(), .pkt_done(),
         .sw_head(), .sw_newest(), .sw_tail(), .sw_live(), .sw_dense_base(), .sw_full());
 
     // ------------------------------------------------------------ weight port
@@ -43,7 +43,7 @@ module spad_limit_tb;
         .cfg_n_seg(4'd0), .cfg_c0u(5'd0),
         .in_enable(w_enable), .in_ready(w_ready), .in_data(w_data),
         .addr_we(), .addr_waddr(), .addr_wdata(), .data_we(), .data_waddr(), .data_wdata(),
-        .n_cols(), .n_words(), .loaded(), .load_idle(), .pkt_done(),
+        .pkt_n_segment(), .n_words(), .loaded(), .load_idle(), .pkt_done(),
         .sw_head(), .sw_newest(), .sw_tail(), .sw_live(), .sw_dense_base(), .sw_full());
 
     // ------------------------------------------------------------ psum
@@ -80,38 +80,38 @@ module spad_limit_tb;
         @(posedge clk);
     endtask
 
-    // sparse iact: n_cols segments, words spread over them, all non-zero
-    task automatic iact_sparse(input integer n_cols, input integer n_words, input logic hdr_reset);
+    // sparse iact: n_segment segments, words spread over them, all non-zero
+    task automatic iact_sparse(input integer n_segment, input integer n_words, input logic hdr_reset);
         integer k, rel;
         logic [23:0] b;
-        send(1'b1, {14'b0, hdr_reset, 5'(n_words), 4'(n_cols)});
-        for (k = 0; k < n_cols; k = k + 6) begin             // 6 relative starts per beat
+        send(1'b1, {14'b0, hdr_reset, 5'(n_words), 4'(n_segment)});
+        for (k = 0; k < n_segment; k = k + 6) begin             // 6 relative starts per beat
             b = '0;
             for (int j = 0; j < 6; j = j + 1)
-                if (k + j < n_cols) b[j*4 +: 4] = 4'((k + j) * n_words / n_cols);
+                if (k + j < n_segment) b[j*4 +: 4] = 4'((k + j) * n_words / n_segment);
             send(1'b1, b);
         end
         for (k = 0; k < n_words; k = k + 2) send(1'b1, {12'h001, 12'h001});
         wait_idle(1'b1);
     endtask
 
-    task automatic iact_dense(input integer n_cols, input integer n_words, input logic hdr_reset);
+    task automatic iact_dense(input integer n_segment, input integer n_words, input logic hdr_reset);
         integer k;
-        send(1'b1, {14'b0, hdr_reset, 5'(n_words), 4'(n_cols)});
+        send(1'b1, {14'b0, hdr_reset, 5'(n_words), 4'(n_segment)});
         for (k = 0; k < n_words; k = k + 3) send(1'b1, {8'd1, 8'd1, 8'd1});
         wait_idle(1'b1);
     endtask
 
-    // sparse weight: n_cols columns, starts 0, 1, 2 ... (words in words)
-    task automatic weight_packet(input integer n_cols, input integer n_words);
+    // sparse weight: n_segment columns, starts 0, 1, 2 ... (words in words)
+    task automatic weight_packet(input integer n_segment, input integer n_words);
         integer k;
         logic [23:0] b;
-        send(1'b0, {12'b0, 7'(n_words), 5'(n_cols)});
+        send(1'b0, {12'b0, 7'(n_words), 5'(n_segment)});
         if (w_sparse)
-            for (k = 0; k < n_cols; k = k + 3) begin          // 3 starts per beat
+            for (k = 0; k < n_segment; k = k + 3) begin          // 3 starts per beat
                 b = '0;
                 for (int j = 0; j < 3; j = j + 1)
-                    if (k + j < n_cols) b[j*7 +: 7] = 7'((k + j) < n_words ? k + j : n_words);
+                    if (k + j < n_segment) b[j*7 +: 7] = 7'((k + j) < n_words ? k + j : n_words);
                 send(1'b0, b);
             end
         for (k = 0; k < n_words; k = k + 1) send(1'b0, {12'h101, 12'h101});

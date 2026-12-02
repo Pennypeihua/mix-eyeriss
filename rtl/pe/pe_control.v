@@ -84,7 +84,7 @@ module pe_control (
     input  wire [3:0]                  sw_dense_base,                // dense iacts: first word of window segment 0
 
     // ---- weight packet header (from the weight pe_load; not config)
-    input  wire [4:0]                  wpkt_n_cols,           // columns in the weight packet
+    input  wire [4:0]                  wpkt_n_segment,         // segments (weight columns) in the weight packet
     input  wire [6:0]                  wpkt_n_words,             // data words in the weight packet (end of the last column)
 
     // ---- window handshake
@@ -318,7 +318,7 @@ module pe_control (
 
     // ---- sub-stage A, request side: is there an address[p+1] (else the
     // column ends at the weight packet's n_words), next column, dense start word
-    wire       w_req_has_next = ({1'b0, w_req_col} + 1'b1) < wpkt_n_cols;
+    wire       w_req_has_next = ({1'b0, w_req_col} + 1'b1) < wpkt_n_segment;
     wire [3:0] w_next_col     = w_req_col + 1'b1;
     // dense weights: a column of M0 weights takes ceil(M0 / 2) words (SIMD = 2, §IV-B)
     wire [6:0] w_dense_col_words   = 7'((cfg_m0 + 1'b1) >> 1);

@@ -34,7 +34,7 @@ module pe_conv1d_tb;
     // a full-reload image = a sliding-window buffer with head 0 (pe_control's sw_* inputs)
     logic [3:0] sw_head = 4'd0, sw_newest, sw_tail, sw_dense_base = 4'd0;
     logic [8:0] sw_full;
-    logic [4:0] wpkt_n_cols;
+    logic [4:0] wpkt_n_segment;
     logic [6:0] wpkt_n_words;
     logic [5:0] cfg_m0;
     logic [4:0] cfg_c0u, cfg_c0s;
@@ -240,7 +240,7 @@ module pe_conv1d_tb;
         {ia_we, id_we, wa_we, wd_we} = 0;
         win_enable = 0; mac_ready = 1;
         {iact_sparse_en, wght_sparse_en} = 2'b11;
-        {sw_newest, sw_tail, sw_full, wpkt_n_cols, wpkt_n_words,
+        {sw_newest, sw_tail, sw_full, wpkt_n_segment, wpkt_n_words,
          cfg_m0, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
@@ -261,7 +261,7 @@ module pe_conv1d_tb;
             if (r == 16 && tag == "R") begin
                 // weights: once per row
                 load_weights();
-                wght_sparse_en = c_wsp; wpkt_n_cols = c_wnc; wpkt_n_words = c_wfill;
+                wght_sparse_en = c_wsp; wpkt_n_segment = c_wnc; wpkt_n_words = c_wfill;
                 cfg_m0 = c_m0;
                 // dense weights: words per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
                 if (!c_wsp && c_wdcw != (c_m0 + 1) / 2) begin

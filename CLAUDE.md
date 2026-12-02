@@ -167,7 +167,7 @@ rtl/
                             代替清零），算術全交給 mac_top（a = {iact, iact}, b = {w1, w0}）。
                             輸出：M0 個 psum 兩個一組，out = 本地 + 下面 PE 傳來的 psum（輸出時才加）。
     pe_load.v               PE 輸入 port（iact in / weight in，24b enable/ready，Table II）+ 2 格 FIFO。
-                            封包 = header {n_cols, n_words[, reset]} + address beats + data beats（格式是本專題暫定，
+                            封包 = header {pkt_n_segment, n_words[, reset]} + address beats + data beats（格式是本專題暫定，
                             2026-10-14，之後可能改）；一拍寫一個 spad entry。
                             iact = sliding-window buffer（9 個 address / 16 word，新段覆蓋已算完的段，不搬資料）：封包寫在 tail、drop 把 head 移過最舊一段、
                             live + 新段數 ≤ n_seg 才收 header、`sw_full` 標 16 word 的段

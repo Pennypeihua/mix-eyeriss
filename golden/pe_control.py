@@ -55,9 +55,9 @@ def pe_window_ops(segments, W, c0u, c0s, iact_dense=False, wght_dense=False):
             for _, lanes in column_beats(w_starts, w_words, w_fill, SIMD, p, w_dcw):
                 ops.append((x, lanes))
 
-    images = dict(i_sparse=int(not iact_dense), i_n_cols=len(i_starts), i_fill=i_fill,
+    images = dict(i_sparse=int(not iact_dense), i_n_segment=len(i_starts), i_fill=i_fill,
                   i_dcw=i_dcw or 0, i_addr=[] if iact_dense else i_starts, i_data=i_words,
-                  w_sparse=int(not wght_dense), w_n_cols=len(w_starts), w_fill=w_fill,
+                  w_sparse=int(not wght_dense), w_n_segment=len(w_starts), w_fill=w_fill,
                   w_dcw=w_dcw or 0, w_addr=[] if wght_dense else w_starts, w_data=w_words,
                   c0u=c0u, c0s=c0s, n_seg=n_seg, m0=m0)
     return images, ops
@@ -83,7 +83,7 @@ def psums_dense(segments, W, c0u, c0s):
 
 # -----------------------------------------------------------------------------
 # RTL vectors for tb/unit/pe_control_tb.v (hex, one item per line):
-#   C i_sparse i_n_cols i_fill i_dcw w_sparse w_n_cols w_fill w_dcw c0u c0s n_seg
+#   C i_sparse i_n_segment i_fill i_dcw w_sparse w_n_segment w_fill w_dcw c0u c0s n_seg
 #     n_iaddr n_idata n_waddr n_wdata n_ops
 #     sw_head sw_newest sw_tail sw_full(9b mask) sw_dense_base m0
 #   <iact addr words> <iact data words> <weight addr words> <weight data words>
@@ -135,11 +135,11 @@ def pe_conv1d(x, W, u, iact_dense=False, wght_dense=False):
 
 # -----------------------------------------------------------------------------
 # PE 1D-conv vectors for tb/pe/pe_conv1d_tb.v (v1 = full iact reload per window)
-#   R <c0> <u> <s> <m0> <E> <iact_signed> <w_sparse> <w_n_cols> <w_fill> <w_dcw>
+#   R <c0> <u> <s> <m0> <E> <iact_signed> <w_sparse> <w_n_segment> <w_fill> <w_dcw>
 #     <c0u> <c0s> <n_seg> <n_waddr> <n_wdata>
 #   <weight addr words> <weight data words>
 #   per window:
-#   W <i_sparse> <i_n_cols> <i_fill> <i_dcw> <n_iaddr> <n_idata> <n_ops>
+#   W <i_sparse> <i_n_segment> <i_fill> <i_dcw> <n_iaddr> <n_idata> <n_ops>
 #   <iact addr words> <iact data words>
 #   <n_ops lines>  iact(8b) then per lane: row weight(8b) gated
 #   P <M0 psums, 20b two's complement, hex>
@@ -183,14 +183,14 @@ def write_conv1d_vectors(out_dir, seed=0, cases=None, name="pe_conv1d"):
             img0 = c["windows"][0][0]
             m0, c0, s = len(c["W"]), len(c["x"]), len(c["W"][0][0])
             f.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
-                    + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_n_cols", "w_fill", "w_dcw",
+                    + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_n_segment", "w_fill", "w_dcw",
                                                        "c0u", "c0s", "n_seg"))
                     + f" {len(img0['w_addr']):x} {len(img0['w_data']):x}\n")
             for v in img0["w_addr"] + img0["w_data"]:
                 f.write(f"{v:x}\n")
             for e, (img, ops) in enumerate(c["windows"]):
                 assert img["w_data"] == img0["w_data"] and img["w_addr"] == img0["w_addr"]
-                f.write(f"W {img['i_sparse']:x} {img['i_n_cols']:x} {img['i_fill']:x} {img['i_dcw']:x} "
+                f.write(f"W {img['i_sparse']:x} {img['i_n_segment']:x} {img['i_fill']:x} {img['i_dcw']:x} "
                         f"{len(img['i_addr']):x} {len(img['i_data']):x} {len(ops):x}\n")
                 for v in img["i_addr"] + img["i_data"]:
                     f.write(f"{v:x}\n")
@@ -230,7 +230,7 @@ def write_pe_top_vectors(out_dir, seed=0, cases=None, name="pe_top_conv1d"):
         for c in cases:
             img0 = c["windows"][0][0]
             m0, c0, s = len(c["W"]), len(c["x"]), len(c["W"][0][0])
-            w_beats = encode_packet("weight", img0["w_addr"] or [0] * img0["w_n_cols"],
+            w_beats = encode_packet("weight", img0["w_addr"] or [0] * img0["w_n_segment"],
                                     img0["w_data"], img0["w_fill"], not img0["w_sparse"])
             f.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
                     + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_dcw", "c0u", "c0s", "n_seg"))
@@ -387,7 +387,7 @@ def gen_cases(rng, n_random=500):
 def _full_reload_sw(img):
     """Sliding-window state seen by pe_control when the window was written as one packet
     from address index 0 / word 0 (the gen_cases images)."""
-    n, fill = img["i_n_cols"], img["i_fill"]
+    n, fill = img["i_n_segment"], img["i_fill"]
     full = 0
     if img["i_sparse"] and n and fill - img["i_addr"][-1] == 16:
         full = 1 << (n - 1)
@@ -455,7 +455,7 @@ def write_rtl_vectors(out_dir, seed=0):
     with path.open("w") as f:
         for img, ops, rs in cases:
             f.write("C " + " ".join(f"{img[k]:x}" for k in (
-                "i_sparse", "i_n_cols", "i_fill", "i_dcw", "w_sparse", "w_n_cols", "w_fill",
+                "i_sparse", "i_n_segment", "i_fill", "i_dcw", "w_sparse", "w_n_segment", "w_fill",
                 "w_dcw", "c0u", "c0s", "n_seg")) +
                 f" {len(img['i_addr']):x} {len(img['i_data']):x} {len(img['w_addr']):x}"
                 f" {len(img['w_data']):x} {len(ops):x}" +

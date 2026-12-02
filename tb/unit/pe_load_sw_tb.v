@@ -30,7 +30,7 @@ module pe_load_sw_tb;
     logic [3:0]  addr_waddr, data_waddr;
     logic [3:0]  addr_wdata;
     logic [11:0] data_wdata;
-    logic [3:0]  n_cols;
+    logic [3:0]  pkt_n_segment;
     logic [4:0]  n_words;
     logic        loaded, load_idle, pkt_done;
     logic [3:0]  sw_head, sw_newest, sw_tail, sw_live, sw_dense_base;
