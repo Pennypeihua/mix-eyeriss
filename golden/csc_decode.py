@@ -192,8 +192,8 @@ if __name__ == "__main__":
               f"({n - errs}/{n}, {rejected} rejected as not fitting, {gated} gated pairs)")
 
     def iact_shape():                       # up to 9 segments, window <= 16 iacts
-        n_seg = rng.randint(1, 9)
-        cuts = sorted(rng.randint(0, rng.randint(1, 16)) for _ in range(n_seg - 1))
+        n_segment = rng.randint(1, 9)
+        cuts = sorted(rng.randint(0, rng.randint(1, 16)) for _ in range(n_segment - 1))
         total = max(cuts + [0]) + rng.randint(0, 3)
         return [b - a for a, b in zip([0] + cuts, cuts + [total])]
 

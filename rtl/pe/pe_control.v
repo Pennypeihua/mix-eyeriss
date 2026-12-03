@@ -76,7 +76,7 @@ module pe_control (
     input  wire [5:0]                  cfg_m0,                 // M0: output channels (dense weights: ceil(M0 / 2) entries per column)
     input  wire [4:0]                  cfg_c0u,                // iacts per segment (C0 x U); dense: also words per segment
     input  wire [4:0]                  cfg_c0s,                // iacts per window (C0 x S)
-    input  wire [3:0]                  cfg_n_seg,              // segments per window, ceil(C0S / C0U)
+    input  wire [3:0]                  cfg_n_segment,          // segments per window, ceil(C0S / C0U)
 
     // ---- iact sliding-window buffer state (from the iact pe_load)
     input  wire [3:0]                  sw_head,                 // address index of window segment 0
@@ -128,12 +128,12 @@ module pe_control (
 );
 
     // =========================================================================
-    // Window control: start a window, request its segments k = 0 .. n_seg-1 in
+    // Window control: start a window, request its segments k = 0 .. n_segment-1 in
     // order, finish when all are requested and stages 1-5 are empty.
     // =========================================================================
     reg        win_busy;                // a window is in progress
     reg        s5_valid;                // stage-5 register holds a beat
-    reg  [3:0] next_seg;                // next iact segment to request (k)
+    reg  [3:0] next_segment;            // next iact segment to request (k)
     wire       i_idle, w_idle;          // iact / weight column reads empty
 
     assign win_ready = !win_busy;
@@ -141,25 +141,25 @@ module pe_control (
 
     // segment k of the window has address index (sw_head + k) mod 9
     wire        i_req_ready;
-    wire        i_req_enable = win_busy && (next_seg < cfg_n_seg);
-    wire [4:0]  seg_idx_sum = sw_head + next_seg;                      // <= 8 + 8
-    wire [3:0]  seg_idx     = seg_idx_sum >= 9 ? 4'(seg_idx_sum - 9) : seg_idx_sum[3:0];
-    wire        i_req_fire   = i_req_enable && i_req_ready;
+    wire        i_req_enable    = win_busy && (next_segment < cfg_n_segment);
+    wire [4:0]  segment_idx_sum = sw_head + next_segment;                   // <= 8 + 8
+    wire [3:0]  segment_idx     = segment_idx_sum >= 9 ? 4'(segment_idx_sum - 9) : segment_idx_sum[3:0];
+    wire        i_req_fire      = i_req_enable && i_req_ready;
 
     always @(posedge clk) begin
         if (!rst_n) begin
-            win_busy  <= 1'b0;
+            win_busy <= 1'b0;
             win_done <= 1'b0;
         end else begin
             win_done <= 1'b0;
             if (win_fire) begin
-                win_busy <= 1'b1;
-                next_seg     <= 4'd0;
+                win_busy     <= 1'b1;
+                next_segment <= 4'd0;
             end else if (win_busy) begin
                 if (i_req_fire)
-                    next_seg <= next_seg + 1'b1;
+                    next_segment <= next_segment + 1'b1;
                 if (!i_req_enable && i_idle && w_idle && !s5_valid) begin
-                    win_busy  <= 1'b0;
+                    win_busy <= 1'b0;
                     win_done <= 1'b1;
                 end
             end
@@ -169,7 +169,7 @@ module pe_control (
     // =========================================================================
     // Stages 1-2: iact CSC column read (one segment per request, one lane,
     // iact SPads are a sliding-window buffer). The segment index k travels with the request and
-    // comes out with every iact (i_out_seg).
+    // comes out with every iact (i_out_segment).
     // =========================================================================
 
     // ---- outputs of this section (declared first: used before their logic)
@@ -178,21 +178,21 @@ module pe_control (
 
     // ---- sub-stage A, request side: is there an address[c+1] (else the
     // segment ends at the buffer tail sw_tail), next address index, dense start word
-    wire       i_req_has_next    = seg_idx != sw_newest;
-    wire [3:0] i_next_idx        = (seg_idx == 4'd8) ? 4'd0 : seg_idx + 1'b1;
-    wire [4:0] i_req_dense_start = 5'((sw_dense_base + next_seg * cfg_c0u) % 16);
+    wire       i_req_has_next    = segment_idx != sw_newest;
+    wire [3:0] i_next_idx        = (segment_idx == 4'd8) ? 4'd0 : segment_idx + 1'b1;
+    wire [4:0] i_req_dense_start = 5'((sw_dense_base + next_segment * cfg_c0u) % 16);
 
     // ---- sub-stage A, address SPad reads (sparse only)
     wire i_a_take;                      // sub-stage B takes A this cycle
     reg  i_a_valid;
     assign i_req_ready   = !i_a_valid || i_a_take;
     assign i_addr_re0    = i_req_fire && iact_sparse_en;
-    assign i_addr_raddr0 = seg_idx;
+    assign i_addr_raddr0 = segment_idx;
     assign i_addr_re1    = i_req_fire && iact_sparse_en && i_req_has_next;
     assign i_addr_raddr1 = i_next_idx;
 
     // ---- sub-stage A registers (request kept while the address SPad reads)
-    reg [3:0] i_a_seg;                  // k of the requested segment
+    reg [3:0] i_a_segment;              // k of the requested segment
     reg       i_a_has_next;             // address[c+1] exists
     reg       i_a_full;                 // segment holds 16 words
     reg [4:0] i_a_dense_start;          // dense start word
@@ -206,10 +206,10 @@ module pe_control (
             i_a_valid <= 1'b0;
 
         if (i_req_fire) begin
-            i_a_seg      <= next_seg;
-            i_a_has_next <= i_req_has_next;
-            i_a_full     <= sw_full[seg_idx];
-            i_a_dense_start   <= i_req_dense_start;
+            i_a_segment     <= next_segment;
+            i_a_has_next    <= i_req_has_next;
+            i_a_full        <= sw_full[segment_idx];
+            i_a_dense_start <= i_req_dense_start;
         end
     end
 
@@ -229,7 +229,7 @@ module pe_control (
     reg       i_b_active;               // a segment is being read
     reg [4:0] i_b_ptr, i_b_left;        // next word, words left
     reg       i_b_first;                // next word is the segment's first
-    reg [3:0] i_b_seg;
+    reg [3:0] i_b_segment;
     reg       i_o_valid;
 
     assign i_a_take = i_a_valid && !i_b_active;
@@ -237,7 +237,7 @@ module pe_control (
     wire [4:0] i_cur_ptr     = i_b_active ? i_b_ptr   : i_a_start;
     wire [4:0] i_cur_left    = i_b_active ? i_b_left  : i_a_words;
     wire       i_cur_first   = i_b_active ? i_b_first : 1'b1;
-    wire [3:0] i_cur_seg     = i_b_active ? i_b_seg   : i_a_seg;
+    wire [3:0] i_cur_segment = i_b_active ? i_b_segment   : i_a_segment;
     wire       i_cur_pending = i_b_active || (i_a_valid && i_a_words != 0);
     wire       i_cur_last    = i_cur_left == 1;
     wire [4:0] i_next_ptr    = (i_cur_ptr == 15) ? 5'd0 : i_cur_ptr + 1'b1; // word 15 -> word 0
@@ -254,17 +254,17 @@ module pe_control (
             i_b_active <= i_cur_pending && !(i_data_rd_fire && i_cur_last);
 
         if (i_cur_pending) begin
-            i_b_ptr   <= i_data_rd_fire ? i_next_ptr : i_cur_ptr;
-            i_b_left   <= i_data_rd_fire ? i_cur_left - 1'b1 : i_cur_left;
-            i_b_first <= i_data_rd_fire ? 1'b0 : i_cur_first;
-            i_b_seg   <= i_cur_seg;
+            i_b_ptr     <= i_data_rd_fire ? i_next_ptr : i_cur_ptr;
+            i_b_left    <= i_data_rd_fire ? i_cur_left - 1'b1 : i_cur_left;
+            i_b_first   <= i_data_rd_fire ? 1'b0 : i_cur_first;
+            i_b_segment <= i_cur_segment;
         end
     end
 
     // ---- sub-stage O: iact data SPad output = one count-data pair (the
     // SPad holds it while i_out_ready = 0); its row inside the segment
     reg              i_o_first;
-    reg [3:0]        i_o_seg;
+    reg [3:0]        i_o_segment;
     reg [`ROW_W-1:0] i_prev_row;        // row of the previous pair of this segment
 
     wire i_out_fire = i_o_valid && i_out_ready;
@@ -278,8 +278,8 @@ module pe_control (
             i_o_valid <= 1'b0;
 
         if (i_data_rd_fire) begin
-            i_o_first <= i_cur_first;
-            i_o_seg   <= i_cur_seg;
+            i_o_first   <= i_cur_first;
+            i_o_segment <= i_cur_segment;
         end
         if (i_out_fire)
             i_prev_row <= i_out_row;
@@ -287,8 +287,8 @@ module pe_control (
 
     wire [`COUNT_W-1:0] i_cnt = i_data_rdata[`DATA_W +: `COUNT_W];
     assign              i_out_row  = (i_o_first ? {`ROW_W{1'b0}} : i_prev_row + 1'b1) + i_cnt;
-    wire [`DATA_W-1:0]  i_out_data = i_data_rdata[`DATA_W-1:0];
-    wire [3:0]          i_out_seg  = i_o_seg;                    // k: segment index in the window
+    wire [`DATA_W-1:0]  i_out_data    = i_data_rdata[`DATA_W-1:0];
+    wire [3:0]          i_out_segment = i_o_segment;                     // k: segment index in the window
 
     assign i_out_enable = i_o_valid;
     assign i_idle       = !i_a_valid && !i_b_active && !i_o_valid;
@@ -297,7 +297,7 @@ module pe_control (
     // Stage 2/3: iact -> weight column. A non-zero iact at window position
     // p < C0S requests weight column p; any other iact is dropped at once.
     // =========================================================================
-    wire [8:0] win_pos         = i_out_seg * cfg_c0u + i_out_row; // p = k*C0U + r
+    wire [8:0] win_pos         = i_out_segment * cfg_c0u + i_out_row; // p = k*C0U + r
     wire       iact_needs_wght = (i_out_data != 0) && (win_pos < cfg_c0s);
 
     wire       w_req_ready;
@@ -349,9 +349,9 @@ module pe_control (
             w_a_valid <= 1'b0;
 
         if (w_req_fire) begin
-            w_a_iact     <= i_out_data;
-            w_a_has_next <= w_req_has_next;
-            w_a_dense_start   <= w_req_dense_start;
+            w_a_iact        <= i_out_data;
+            w_a_has_next    <= w_req_has_next;
+            w_a_dense_start <= w_req_dense_start;
         end
     end
 
@@ -392,7 +392,7 @@ module pe_control (
 
         if (w_cur_pending) begin
             w_b_ptr   <= w_data_rd_fire ? w_next_ptr : w_cur_ptr;
-            w_b_left   <= w_data_rd_fire ? w_cur_left - 1'b1 : w_cur_left;
+            w_b_left  <= w_data_rd_fire ? w_cur_left - 1'b1 : w_cur_left;
             w_b_first <= w_data_rd_fire ? 1'b0 : w_cur_first;
             w_b_iact  <= w_cur_iact;
         end

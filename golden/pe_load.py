@@ -10,9 +10,9 @@
 # Packet format (this project's choice, 2026-10-14; the paper does not say how
 # the address vector reaches the PE; to be revisited):
 #   beat 0      header
-#                 iact  : [3:0] n_segment, [8:4] n_entry, [9] reset (new row: empty
+#                 iact  : [3:0] pkt_n_segment, [8:4] n_entry, [9] reset (new row: empty
 #                         the iact sliding-window buffer first)
-#                 weight: [4:0] n_segment, [11:5] n_entry  (n_entry is `fill` below)
+#                 weight: [4:0] pkt_n_segment, [11:5] n_entry  (n_entry is `fill` below)
 #               n_entry counts data SPad entries: iact 12b (one word), weight
 #               24b (two 12b words, §IV-B)
 #   address     sparse only; iact 6 × 4b per beat, weight 3 × 7b per beat,
@@ -25,7 +25,7 @@
 #                             fixed to 0, §IV-A), whatever the beat carries.
 #                             No 3 × 8b weight beat: §III-C gives that only
 #                             for iacts (decided 2026-10-27)
-# n_segment / n_entry (fill) from the header replace the per-window config of the CSC
+# pkt_n_segment / n_entry (fill) from the header replace the per-window config of the CSC
 # column reads in pe_control.
 # Unused fields in the last address / data beat are 0.
 # iact addresses in a packet are relative to the packet (first segment = 0).
@@ -44,7 +44,7 @@
 #   First window of a row: one packet with reset = 1 and all ceil(S/U)
 #   segments; every later window: one packet with the one new segment.
 #   drop (window computed) frees the oldest segment (address index head).
-#   A header is taken only if live + n_segment <= n_seg (reset: n_segment <= n_seg),
+#   A header is taken only if live + pkt_n_segment <= n_segment (reset: pkt_n_segment <= n_segment),
 #   so the buffer never holds more than one window -> same capacity rule as a
 #   full reload (window <= 16 words, <= 9 segments).
 #   Segment length = (next start - start) mod 16, the newest one ends at the
@@ -55,9 +55,9 @@ import random
 from pathlib import Path
 
 KINDS = {
-    #          n_segment field, fill field, addr bits, addrs/beat
-    "iact":   dict(nseg_w=4, nentry_w=5, addr_w=4, apb=6),
-    "weight": dict(nseg_w=5, nentry_w=7, addr_w=7, apb=3),
+    #          pkt_n_segment field, fill field, addr bits, addrs/beat
+    "iact":   dict(nsegment_w=4, nentry_w=5, addr_w=4, apb=6),
+    "weight": dict(nsegment_w=5, nentry_w=7, addr_w=7, apb=3),
 }
 
 
@@ -72,12 +72,12 @@ def _pack(vals, width):
 def encode_packet(kind, starts, words, fill, dense, reset=False):
     """SPad image (csc_encode.*_spad_image or dense) -> list of 24b beats."""
     k = KINDS[kind]
-    n_segment = len(starts)
-    assert n_segment < 1 << k["nseg_w"] and fill < 1 << k["nentry_w"] and fill == len(words)
+    pkt_n_segment = len(starts)
+    assert pkt_n_segment < 1 << k["nsegment_w"] and fill < 1 << k["nentry_w"] and fill == len(words)
     assert not reset or kind == "iact"
-    beats = [n_segment | (fill << k["nseg_w"]) | (int(reset) << (k["nseg_w"] + k["nentry_w"]))]
+    beats = [pkt_n_segment | (fill << k["nsegment_w"]) | (int(reset) << (k["nsegment_w"] + k["nentry_w"]))]
     if not dense:
-        for i in range(0, n_segment, k["apb"]):
+        for i in range(0, pkt_n_segment, k["apb"]):
             beats.append(_pack(starts[i:i + k["apb"]], k["addr_w"]))
     if kind == "iact" and not dense:
         for i in range(0, fill, 2):
@@ -93,18 +93,18 @@ def encode_packet(kind, starts, words, fill, dense, reset=False):
 
 
 def decode_packet(kind, beats, dense):
-    """What the PE writes: (n_segment, fill, addr SPad words, data SPad words)."""
+    """What the PE writes: (pkt_n_segment, fill, addr SPad words, data SPad words)."""
     k = KINDS[kind]
-    hdr = beats[0] & ((1 << (k["nseg_w"] + k["nentry_w"])) - 1)     # reset bit ignored here
-    n_segment = hdr & ((1 << k["nseg_w"]) - 1)
-    fill = (hdr >> k["nseg_w"]) & ((1 << k["nentry_w"]) - 1)
+    hdr = beats[0] & ((1 << (k["nsegment_w"] + k["nentry_w"])) - 1)     # reset bit ignored here
+    pkt_n_segment = hdr & ((1 << k["nsegment_w"]) - 1)
+    fill = (hdr >> k["nsegment_w"]) & ((1 << k["nentry_w"]) - 1)
     pos = 1
     addrs = []
     if not dense:
-        while len(addrs) < n_segment:
+        while len(addrs) < pkt_n_segment:
             b = beats[pos]; pos += 1
             for i in range(k["apb"]):
-                if len(addrs) < n_segment:
+                if len(addrs) < pkt_n_segment:
                     addrs.append((b >> (k["addr_w"] * i)) & ((1 << k["addr_w"]) - 1))
     words = []
     per, width = (2, 12) if kind == "iact" and not dense else (3, 8) if kind == "iact" else (1, 24)
@@ -116,7 +116,7 @@ def decode_packet(kind, beats, dense):
     if kind == "weight" and dense:
         words = [w & 0x0FF0FF for w in words]                   # count = 0 in both lanes
     assert pos == len(beats), "packet longer than its header says"
-    return n_segment, fill, addrs, words
+    return pkt_n_segment, fill, addrs, words
 
 
 class IactSlidingWindow:
@@ -140,28 +140,28 @@ class IactSlidingWindow:
     def tail(self):
         return self.wr_word
 
-    def can_take(self, beats, n_seg):
-        n_segment = beats[0] & 0xF
+    def can_take(self, beats, n_segment):
+        pkt_n_segment = beats[0] & 0xF
         reset = (beats[0] >> 9) & 1
-        return (n_segment if reset else self.live + n_segment) <= n_seg
+        return (pkt_n_segment if reset else self.live + pkt_n_segment) <= n_segment
 
-    def load(self, beats, dense, n_seg):
-        assert self.can_take(beats, n_seg), "more segments than one window"
+    def load(self, beats, dense, n_segment):
+        assert self.can_take(beats, n_segment), "more segments than one window"
         if (beats[0] >> 9) & 1:
             self.clear()
-        n_segment, fill, rel, words = decode_packet("iact", beats, dense)
-        for i in range(n_segment):
+        pkt_n_segment, fill, rel, words = decode_packet("iact", beats, dense)
+        for i in range(pkt_n_segment):
             idx = (self.wr_idx + i) % self.ADDR_DEPTH
             self.full[idx] = False
             if not dense:
                 self.addr[idx] = (self.wr_word + rel[i]) % self.WORDS
-        if not dense and n_segment and fill - rel[-1] == self.WORDS:
-            self.full[(self.wr_idx + n_segment - 1) % self.ADDR_DEPTH] = True
+        if not dense and pkt_n_segment and fill - rel[-1] == self.WORDS:
+            self.full[(self.wr_idx + pkt_n_segment - 1) % self.ADDR_DEPTH] = True
         for i, w in enumerate(words):
             self.data[(self.wr_word + i) % self.WORDS] = w
         self.wr_word = (self.wr_word + fill) % self.WORDS
-        self.wr_idx = (self.wr_idx + n_segment) % self.ADDR_DEPTH
-        self.live += n_segment
+        self.wr_idx = (self.wr_idx + pkt_n_segment) % self.ADDR_DEPTH
+        self.live += pkt_n_segment
         assert self.live <= self.ADDR_DEPTH
 
     def drop(self, dense, dcw):
@@ -191,16 +191,16 @@ class IactSlidingWindow:
         return sum(self.segment_range(k, dense, dcw)[2] for k in range(self.live))
 
 
-def iact_row_packets(segments, n_seg, dense):
+def iact_row_packets(segments, n_segment, dense):
     """One 1D-conv row of iact segments -> per-window packets (sliding):
-    window 0 gets segments 0 .. n_seg-1 (reset), window e gets segment e+n_seg-1."""
+    window 0 gets segments 0 .. n_segment-1 (reset), window e gets segment e+n_segment-1."""
     from csc_encode import csc_encode_columns, iact_spad_image
-    n_win = len(segments) - n_seg + 1
+    n_win = len(segments) - n_segment + 1
     pkts = []
     for e in range(n_win):
-        segs = segments[:n_seg] if e == 0 else [segments[e + n_seg - 1]]
-        starts, words, fill = iact_spad_image(csc_encode_columns(segs, dense=dense))
-        pkts.append(encode_packet("iact", starts if not dense else [0] * len(segs),
+        segment_list = segments[:n_segment] if e == 0 else [segments[e + n_segment - 1]]
+        starts, words, fill = iact_spad_image(csc_encode_columns(segment_list, dense=dense))
+        pkts.append(encode_packet("iact", starts if not dense else [0] * len(segment_list),
                                   words, fill, dense, reset=(e == 0)))
     return pkts
 
@@ -208,7 +208,7 @@ def iact_row_packets(segments, n_seg, dense):
 # -----------------------------------------------------------------------------
 # Unit vectors for tb/unit/pe_load_tb.v (weight port only; the iact port is
 # a sliding-window buffer, see write_sw_load_vectors), hex:
-#   C <dense> <n_beats> <n_segment> <fill> <n_addr>
+#   C <dense> <n_beats> <pkt_n_segment> <fill> <n_addr>
 #   <n_beats beats>  <n_addr expected addr words>  <fill expected data words>
 # -----------------------------------------------------------------------------
 def gen_cases(kind, rng, n_random=400):
@@ -218,9 +218,9 @@ def gen_cases(kind, rng, n_random=400):
     cases = []
     for i in range(n_random):
         dense = i % 3 == 2
-        n_segment = rng.randint(1, max_cols)
-        lens = [rng.randint(1, max_rows)] * n_segment if dense else \
-               [rng.randint(0, max_rows) for _ in range(n_segment)]
+        pkt_n_segment = rng.randint(1, max_cols)
+        lens = [rng.randint(1, max_rows)] * pkt_n_segment if dense else \
+               [rng.randint(0, max_rows) for _ in range(pkt_n_segment)]
         sp = rng.choice([0.0, 0.3, 0.7, 1.0])
         cols = [[0 if rng.random() < sp else rng.choice([v for v in range(-128, 128) if v])
                  for _ in range(L)] for L in lens]
@@ -242,7 +242,7 @@ def gen_cases(kind, rng, n_random=400):
 # -----------------------------------------------------------------------------
 # Sliding-window loader vectors for tb/unit/pe_load_sw_tb.v (iact port), hex.
 # One case = one sliding 1D-conv row:
-#   S <dense> <dcw> <n_seg> <n_events>
+#   S <dense> <dcw> <n_segment> <n_events>
 #   events, each followed by the expected state:
 #     P <n_beats> + beats          (packet)     |   X   (drop)
 #     E <head> <newest> <tail> <live> <dense_base> <full mask>
@@ -277,23 +277,23 @@ def write_sw_load_vectors(out_dir, seed=0, n_rows=150):
         directed = [(16, 1, False, 0.0)] * 4 + [(8, 2, False, 0.0)] * 2
         while n_cases < n_rows:
             if directed:
-                c0u, n_seg, dense, sp = directed.pop()
+                c0u, n_segment, dense, sp = directed.pop()
             else:
                 c0u = rng.choice([1, 2, 3, 4, 6, 8, 16])
-                n_seg = rng.randint(1, 9)
+                n_segment = rng.randint(1, 9)
                 dense = rng.random() < 0.25
-                if dense and c0u * n_seg > 16:
-                    n_seg = max(1, 16 // c0u)
+                if dense and c0u * n_segment > 16:
+                    n_segment = max(1, 16 // c0u)
                 sp = rng.choice([0.0, 0.4, 0.8, 0.95])
-            segs = [[0 if rng.random() < sp else rng.choice([v for v in range(-128, 128) if v])
-                     for _ in range(c0u)] for _ in range(n_seg + rng.randint(0, 8))]
+            segment_list = [[0 if rng.random() < sp else rng.choice([v for v in range(-128, 128) if v])
+                     for _ in range(c0u)] for _ in range(n_segment + rng.randint(0, 8))]
             try:
-                pkts = iact_row_packets(segs, n_seg, dense)
+                pkts = iact_row_packets(segment_list, n_segment, dense)
                 trial = IactSlidingWindow()
                 for e, pk in enumerate(pkts):
                     if e:
                         trial.drop(dense, c0u)
-                    trial.load(pk, dense, n_seg)
+                    trial.load(pk, dense, n_segment)
                     assert trial.live_words(dense, c0u) <= 16
             except AssertionError:
                 continue
@@ -302,10 +302,10 @@ def write_sw_load_vectors(out_dir, seed=0, n_rows=150):
                 if e:
                     sw.drop(dense, c0u)
                     ev.append(["X"] + _sw_state_lines(sw, dense, c0u))
-                sw.load(pk, dense, n_seg)
+                sw.load(pk, dense, n_segment)
                 ev.append([f"P {len(pk):x}"] + [f"{b:x}" for b in pk] + _sw_state_lines(sw, dense, c0u))
                 n_pk += 1
-            f.write(f"S {int(dense)} {c0u:x} {n_seg:x} {len(ev):x}\n")
+            f.write(f"S {int(dense)} {c0u:x} {n_segment:x} {len(ev):x}\n")
             for lines in ev:
                 f.write("\n".join(lines) + "\n")
             n_cases += 1
@@ -320,8 +320,8 @@ def write_rtl_vectors(out_dir, seed=0):
         path = Path(out_dir) / f"pe_load_{kind}_vectors.hex"
         n_beats = 0
         with path.open("w") as f:
-            for dense, beats, (n_segment, fill, addrs, words) in cases:
-                f.write(f"C {int(dense)} {len(beats):x} {n_segment:x} {fill:x} {len(addrs):x}\n")
+            for dense, beats, (pkt_n_segment, fill, addrs, words) in cases:
+                f.write(f"C {int(dense)} {len(beats):x} {pkt_n_segment:x} {fill:x} {len(addrs):x}\n")
                 for v in beats + addrs + words:
                     f.write(f"{v:x}\n")
                 n_beats += len(beats)
@@ -332,11 +332,11 @@ def write_rtl_vectors(out_dir, seed=0):
 if __name__ == "__main__":
     # the worked example: C0U = 4, segments [0,5,0,7] [3,0,0,0] [0,0,0,0]
     from csc_encode import csc_encode_columns, iact_spad_image
-    segs = [[0, 5, 0, 7], [3, 0, 0, 0], [0, 0, 0, 0]]
-    starts, words, fill = iact_spad_image(csc_encode_columns(segs))
+    segment_list = [[0, 5, 0, 7], [3, 0, 0, 0], [0, 0, 0, 0]]
+    starts, words, fill = iact_spad_image(csc_encode_columns(segment_list))
     assert encode_packet("iact", starts, words, fill, False) == [0x033, 0x320, 0x107105, 0x000003]
-    flat = [v for s in segs for v in s]
-    starts, words, fill = iact_spad_image(csc_encode_columns(segs, dense=True))
+    flat = [v for s in segment_list for v in s]
+    starts, words, fill = iact_spad_image(csc_encode_columns(segment_list, dense=True))
     beats = encode_packet("iact", starts, words, fill, True)
     assert len(beats) == 5 and beats[1] == 0x000500 and beats[2] == 0x000307   # [0,5,0], [7,3,0]
     print("worked example: PASS (2/2)")

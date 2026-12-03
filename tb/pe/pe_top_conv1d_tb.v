@@ -30,7 +30,7 @@ module pe_top_conv1d_tb;
     // per-layer config
     logic       iact_sparse_en, wght_sparse_en, iact_signed;
     logic [4:0] cfg_c0u, cfg_c0s;
-    logic [3:0] cfg_n_seg;
+    logic [3:0] cfg_n_segment;
     logic [5:0] cfg_m0;
     logic [1:0] cfg_mode = `MODE_INT8;
 
@@ -51,7 +51,7 @@ module pe_top_conv1d_tb;
     integer fd, r, k, e;
     logic [7:0] tag;
     integer n_rows, n_win, n_err, n_checked, n_ibeats_total, n_wbeats_total;
-    integer c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wdcw, c_c0u, c_c0s, c_nseg, n_wb;
+    integer c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wdcw, c_c0u, c_c0s, c_n_segment, n_wb;
     integer w_isp, w_idcw;
     integer n_out;
 
@@ -183,7 +183,7 @@ module pe_top_conv1d_tb;
         iact_in_enable = 0; wght_in_enable = 0; iact_in_data = 0; wght_in_data = 0;
         win_enable = 0; psum_in_enable = 0; psum_in_data = 0; psum_out_ready = 1;
         {iact_sparse_en, wght_sparse_en, iact_signed} = 3'b111;
-        {cfg_c0u, cfg_c0s, cfg_n_seg, cfg_m0} = 0;
+        {cfg_c0u, cfg_c0s, cfg_n_segment, cfg_m0} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
             vec_file = "build/pe_top_conv1d_vectors.hex";
@@ -199,7 +199,7 @@ module pe_top_conv1d_tb;
         while (!$feof(fd)) begin
             r = $fscanf(fd, " %c %h %h %h %h %h %h %h %h %h %h %h %h", tag,
                         c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wdcw,
-                        c_c0u, c_c0s, c_nseg, n_wb);
+                        c_c0u, c_c0s, c_n_segment, n_wb);
             if (r == 13 && tag == "R") begin
                 n_out = (c_m0 + 1) / 2;
                 read_row();
@@ -216,7 +216,7 @@ module pe_top_conv1d_tb;
                     $display("ERROR row %0d: dense i_dcw %0d != c0u %0d", n_rows, w_idcw, c_c0u);
                     n_err = n_err + 1;
                 end
-                cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_seg = c_nseg;
+                cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_segment = c_n_segment;
                 cfg_m0 = c_m0; iact_signed = c_signed;
 
                 wd = 0; timed_out = 0;

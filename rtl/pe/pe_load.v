@@ -35,12 +35,12 @@
 // A packet writes its segments at the tail, its relative starts become
 // (tail_word + addr_rel) mod 16; `drop` moves the head past the oldest
 // segment (window computed); reset = 1 empties the buffer first (new row).
-// A header is taken only if live + pkt_n_segment <= cfg_n_seg (reset:
-// pkt_n_segment <= cfg_n_seg), so the buffer never holds more than one window.
+// A header is taken only if live + pkt_n_segment <= cfg_n_segment (reset:
+// pkt_n_segment <= cfg_n_segment), so the buffer never holds more than one window.
 // sw_full marks an address index whose segment has 16 words (length would
 // read 0).
 // Only the packet's last segment is checked: a 16-word segment needs
-// C0U >= 16, and C0S <= 16 then forces U >= S, so n_seg = 1 and the packet
+// C0U >= 16, and C0S <= 16 then forces U >= S, so n_segment = 1 and the packet
 // holds that one segment (golden/pe_mapping.py limits).
 // The buffer state changes when a packet is complete (commit), except: a
 // reset header empties the buffer when it is accepted, and sw_full[i] is
@@ -57,7 +57,7 @@
 // Compile with -DSPAD_LIMIT_TEST to keep running and read the flag.
 //
 // IACT = 0 -- weight: a new header is taken whenever en; `loaded` drops until
-// the new packet is complete. drop / cfg_n_seg / cfg_c0u / sw_* unused.
+// the new packet is complete. drop / cfg_n_segment / cfg_c0u / sw_* unused.
 //
 // Reference: golden/pe_load.py
 // -----------------------------------------------------------------------------
@@ -82,7 +82,7 @@ module pe_load #(
     input  wire                 en,                     // SPad writes allowed (PE not reading)
     input  wire                 clear,                  // loaded <= 0; tied 0 in pe_top, pulsed by pe_load_tb
     input  wire                 drop,                   // iact: window computed, free the oldest segment
-    input  wire [3:0]           cfg_n_seg,              // iact: segments per window, ceil(S/U)
+    input  wire [3:0]           cfg_n_segment,          // iact: segments per window, ceil(S/U)
     input  wire [4:0]           cfg_c0u,                // iact: C0 x U; dense: words per segment (<= 16)
 
     // ---- input port (Table II: 24b, enable/ready)
@@ -158,7 +158,7 @@ module pe_load #(
 
     // iact: never hold more segments than one window
     wire [4:0] live_after  = (h_reset ? 5'd0 : {1'b0, sw_live}) + h_n_segment;
-    wire       sw_has_room = !IACT || live_after <= cfg_n_seg;
+    wire       sw_has_room = !IACT || live_after <= cfg_n_segment;
 
     // one header / address / data element is handled this cycle
     wire hdr_ok  = state == S_HDR && beat_valid && en && sw_has_room;
@@ -214,11 +214,11 @@ module pe_load #(
 
     // new tail address index and that of the packet's last segment (mod 9); the
     // last segment is full when it holds 16 words
-    wire [4:0] tail_idx_sum  = commit_start_idx + commit_n_segment;                    // <= 8 + 9
-    wire [3:0] new_tail_idx  = tail_idx_sum >= ADDR_DEPTH ? 4'(tail_idx_sum - ADDR_DEPTH) : tail_idx_sum[3:0];
-    wire [4:0] last_sum      = tail_idx_sum - 1'b1;
-    wire [3:0] last_idx      = last_sum >= ADDR_DEPTH ? 4'(last_sum - ADDR_DEPTH) : last_sum[3:0];
-    wire       last_seg_full = sparse_en && commit_n_segment != 0 && (commit_n_entry - last_addr_rel) == 5'd16;
+    wire [4:0] tail_idx_sum      = commit_start_idx + commit_n_segment;                // <= 8 + 9
+    wire [3:0] new_tail_idx      = tail_idx_sum >= ADDR_DEPTH ? 4'(tail_idx_sum - ADDR_DEPTH) : tail_idx_sum[3:0];
+    wire [4:0] last_sum          = tail_idx_sum - 1'b1;
+    wire [3:0] last_idx          = last_sum >= ADDR_DEPTH ? 4'(last_sum - ADDR_DEPTH) : last_sum[3:0];
+    wire       last_segment_full = sparse_en && commit_n_segment != 0 && (commit_n_entry - last_addr_rel) == 5'd16;
 
     // newest segment = address index before the tail; it ends at the tail word
     assign sw_newest = (tail_idx == 0) ? 4'd8 : tail_idx - 1'b1;
@@ -230,7 +230,7 @@ module pe_load #(
             beat_valid <= 1'b0;
             loaded     <= 1'b0;
             tail_idx   <= 0;  tail_word <= 0;
-            sw_head <= 0;  sw_live <= 0;  sw_dense_base <= 0;  sw_full <= 0;
+            sw_head    <= 0;  sw_live <= 0;  sw_dense_base <= 0;  sw_full <= 0;
         end else begin
             // ---------------------------------------------- beat register
             // load the next beat, or step to the next element of this beat
@@ -251,7 +251,7 @@ module pe_load #(
                 // header: keep pkt_n_segment / pkt_n_entry, start at the tail (reset: at 0)
                 S_HDR: if (hdr_ok) begin
                     pkt_n_segment  <= h_n_segment;
-                    pkt_n_entry        <= h_n_entry;
+                    pkt_n_entry    <= h_n_entry;
                     addr_cnt       <= 0;
                     data_cnt       <= 0;
                     loaded         <= 1'b0;
@@ -293,7 +293,7 @@ module pe_load #(
             if (IACT) begin
                 if (hdr_ok && h_reset) begin
                     tail_idx <= 0;  tail_word <= 0;
-                    sw_head <= 0;  sw_live <= 0;  sw_dense_base <= 0;  sw_full <= 0;
+                    sw_head  <= 0;  sw_live <= 0;  sw_dense_base <= 0;  sw_full <= 0;
                 end else if (drop) begin
                     sw_head <= (sw_head == ADDR_DEPTH - 1) ? 4'd0 : sw_head + 1'b1;
                     sw_live <= sw_live - 1'b1;
@@ -302,10 +302,10 @@ module pe_load #(
                 if (do_addr)
                     sw_full[addr_wr_idx] <= 1'b0;
                 if (commit) begin
-                    tail_idx <= new_tail_idx;
+                    tail_idx  <= new_tail_idx;
                     tail_word <= commit_start_word + commit_n_entry[3:0];
                     sw_live   <= (hdr_ok && h_reset ? 4'd0 : sw_live) + commit_n_segment - (drop ? 1'b1 : 1'b0);
-                    if (last_seg_full) sw_full[last_idx] <= 1'b1;
+                    if (last_segment_full) sw_full[last_idx] <= 1'b1;
                 end
             end
         end

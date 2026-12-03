@@ -52,7 +52,7 @@ module cluster_conv_tb;
     logic [7:0]   chain = '0;
     logic [11:0]  pe_isp = '0, pe_wsp = '0, pe_sgn = '0;
     logic [59:0]  pe_c0u = '0, pe_c0s = '0;
-    logic [47:0]  pe_nseg = '0;
+    logic [47:0]  pe_n_segment = '0;
     logic [71:0]  pe_m0 = '0;
     logic [23:0]  pe_mode = '0;
 
@@ -89,7 +89,7 @@ module cluster_conv_tb;
         .mesh_psum_out_enable(), .mesh_psum_out_ready(4'hf), .mesh_psum_out_data(),
         .cfg_iact_listen(listen), .cfg_chain_len(chain),
         .cfg_pe_iact_sparse(pe_isp), .cfg_pe_wght_sparse(pe_wsp),
-        .cfg_pe_c0u(pe_c0u), .cfg_pe_c0s(pe_c0s), .cfg_pe_n_seg(pe_nseg),
+        .cfg_pe_c0u(pe_c0u), .cfg_pe_c0s(pe_c0s), .cfg_pe_n_segment(pe_n_segment),
         .cfg_pe_m0(pe_m0), .cfg_pe_mode(pe_mode), .cfg_pe_iact_signed(pe_sgn));
 
     // ------------------------------------------------------------- monitors
@@ -129,7 +129,7 @@ module cluster_conv_tb;
                     2'd3:       st_out[g] = st_out[g] + 1;
                     default:
                         if (!(dut.g_row[g/4].g_col[g%4].u_pe.i_fresh &&
-                              dut.g_row[g/4].g_col[g%4].u_pe.sw_live >= dut.g_row[g/4].g_col[g%4].u_pe.cfg_n_seg))
+                              dut.g_row[g/4].g_col[g%4].u_pe.sw_live >= dut.g_row[g/4].g_col[g%4].u_pe.cfg_n_segment))
                         begin
                             st_iwait[g] = st_iwait[g] + 1;
                             if (!st_started[g]) st_iwait0[g] = st_iwait0[g] + 1;
@@ -261,10 +261,10 @@ module cluster_conv_tb;
     endtask
 
     task automatic run_layer();
-        integer P, be, R, E, M, sgn, isp, wsp, idcw, wdcw, c0u, c0s, nseg, words, v, p, s, q, k;
+        integer P, be, R, E, M, sgn, isp, wsp, idcw, wdcw, c0u, c0s, n_segment, words, v, p, s, q, k;
         logic [39:0] w40;      // output words are 40b: not through a 32b integer
         r = $fscanf(fd, " %h %h %h %h %h %h %h %h %h %h %h %h %h %h", P, be, R, E, M, sgn, isp, wsp,
-                    idcw, wdcw, c0u, c0s, nseg, words);
+                    idcw, wdcw, c0u, c0s, n_segment, words);
         for (p = 0; p < 12; p = p + 1) begin r = $fscanf(fd, " %h", v); listen[p*2 +: 2] = v[1:0]; end
         for (s = 0; s < 4; s = s + 1)  begin r = $fscanf(fd, " %h", v); chain[s*2 +: 2] = v[1:0]; end
         used_rows = R;
@@ -275,7 +275,7 @@ module cluster_conv_tb;
         for (p = 0; p < 12; p = p + 1) begin
             pe_isp[p] = isp[0];  pe_wsp[p] = wsp[0];  pe_sgn[p] = sgn[0];
             pe_c0u[p*5 +: 5] = c0u[4:0];    pe_c0s[p*5 +: 5] = c0s[4:0];
-            pe_nseg[p*4 +: 4] = nseg[3:0];  pe_m0[p*6 +: 6] = M[5:0];  pe_mode[p*2 +: 2] = `MODE_INT8;
+            pe_n_segment[p*4 +: 4] = n_segment[3:0];  pe_m0[p*6 +: 6] = M[5:0];  pe_mode[p*2 +: 2] = `MODE_INT8;
         end
         for (s = 0; s < 4; s = s + 1) begin
             passes[s*4 +: 4] = P[3:0];

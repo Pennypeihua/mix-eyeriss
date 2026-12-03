@@ -80,7 +80,7 @@ module mesh_top #(
     input  wire [NC*12-1:0]         cfg_pe_wght_sparse,
     input  wire [NC*60-1:0]         cfg_pe_c0u,
     input  wire [NC*60-1:0]         cfg_pe_c0s,
-    input  wire [NC*48-1:0]         cfg_pe_n_seg,
+    input  wire [NC*48-1:0]         cfg_pe_n_segment,
     input  wire [NC*72-1:0]         cfg_pe_m0,
     input  wire [NC*24-1:0]         cfg_pe_mode,
     input  wire [NC*12-1:0]         cfg_pe_iact_signed,
@@ -141,7 +141,7 @@ module mesh_top #(
                     .cfg_pe_iact_sparse(cfg_pe_iact_sparse[k*12 +: 12]),
                     .cfg_pe_wght_sparse(cfg_pe_wght_sparse[k*12 +: 12]),
                     .cfg_pe_c0u(cfg_pe_c0u[k*60 +: 60]), .cfg_pe_c0s(cfg_pe_c0s[k*60 +: 60]),
-                    .cfg_pe_n_seg(cfg_pe_n_seg[k*48 +: 48]), .cfg_pe_m0(cfg_pe_m0[k*72 +: 72]),
+                    .cfg_pe_n_segment(cfg_pe_n_segment[k*48 +: 48]), .cfg_pe_m0(cfg_pe_m0[k*72 +: 72]),
                     .cfg_pe_mode(cfg_pe_mode[k*24 +: 24]), .cfg_pe_iact_signed(cfg_pe_iact_signed[k*12 +: 12]),
                     .weight_req(weight_req[k]), .w_done(w_done[k]));
 

@@ -64,7 +64,7 @@ B19 的硬體有 iact bypass（§II：iact 可以不經 GLB，直接從 off-chip
 
 | 欄位 | RTL 裡的份數 | PE 之間不同？ | cluster 之間不同？ | cluster 內不同？（bank / plane / column） | pass 之間不同？ |
 |---|---|---|---|---|---|
-| iact_sparse、wght_sparse、c0u、c0s、n_seg、m0、mode、iact_signed（PE cfg，共 25b；2026-12-02 拿掉 i_dcw 和 w_dcw：dense iact 每段 word 數直接用 c0u，dense weight 每個 column 的 word 數由 m0 算出 ceil(m0/2)） | 每顆 PE | 否 | 否 | — | 否 |
+| iact_sparse、wght_sparse、c0u、c0s、n_segment、m0、mode、iact_signed（PE cfg，共 25b；2026-12-02 拿掉 i_dcw 和 w_dcw：dense iact 每段 word 數直接用 c0u，dense weight 每個 column 的 word 數由 m0 算出 ceil(m0/2)） | 每顆 PE | 否 | 否 | — | 否 |
 | listen（2b） | 每顆 PE | **是** | 是（只有 8×2 的 R=11 鏈） | — | 否 |
 | chain 鏈長（2b） | 每個 PE column | — | 是（只有 R=11 鏈：3/3/3/2） | 否（4 個 column 都一樣） | 否 |
 | iact router mode（2b） | 每個 router | — | 否 | **是**（8c、8e、9c 的 3 個 plane 不同） | 否 |

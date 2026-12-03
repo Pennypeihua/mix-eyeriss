@@ -170,10 +170,10 @@ rtl/
                             封包 = header {pkt_n_segment, pkt_n_entry[, reset]}（entry = data SPad 一格：iact 12b、weight 24b = 論文的 2 個 word） + address beats + data beats（格式是本專題暫定，
                             2026-10-14，之後可能改）；一拍寫一個 spad entry。
                             iact = sliding-window buffer（9 個 address / 16 word，新段覆蓋已算完的段，不搬資料）：封包寫在 tail、drop 把 head 移過最舊一段、
-                            live + 新段數 ≤ n_seg 才收 header、`sw_full` 標 16 word 的段
+                            live + 新段數 ≤ n_segment 才收 header、`sw_full` 標 16 word 的段
     sync_fifo.v             小型同步 FIFO（PE I/O FIFO，深度參數）
     pe_top.v                整合 5 spad + 2 個 pe_load + pe_control + pe_psum；window FSM：RUN → DRAIN → OUT。
-                            window 啟動 = buffer 有 n_seg 段 + 上次啟動後收過 iact 封包（fresh）+ weight 已載；
+                            window 啟動 = buffer 有 n_segment 段 + 上次啟動後收過 iact 封包（fresh）+ weight 已載；
                             算完就 drop 最舊段，OUT 期間載入下一段
   cluster/
     noc_local.v             router → PE 的 local NoC：每顆 PE 靜態聽一個 router，封包前的 routing beat

@@ -38,7 +38,7 @@ module pe_conv1d_tb;
     logic [6:0] wpkt_n_entry;
     logic [5:0] cfg_m0;
     logic [4:0] cfg_c0u, cfg_c0s;
-    logic [3:0] cfg_n_seg;
+    logic [3:0] cfg_n_segment;
 
     logic win_enable, win_ready, win_done;
 
@@ -85,7 +85,7 @@ module pe_conv1d_tb;
     logic [7:0] tag;
     integer n_rows, n_win, n_ops_total, n_err, n_psum_checked;
     integer c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wnc, c_wfill, c_wdcw;
-    integer c_c0u, c_c0s, c_nseg, n_wa, n_wd;
+    integer c_c0u, c_c0s, c_n_segment, n_wa, n_wd;
     integer w_isp, w_inc, w_ifill, w_idcw, n_ia, n_id, n_ops;
     integer load_cycles, compute_cycles;
 
@@ -169,7 +169,7 @@ module pe_conv1d_tb;
     task automatic run_window();
         integer l;
         got = 0; n_done = 0; wd_cycles = 0; timed_out = 0;
-        wd_limit = 16 * (n_ops + 16 * c_nseg) + 64;
+        wd_limit = 16 * (n_ops + 16 * c_n_segment) + 64;
         for (k = 0; k < 32; k = k + 1) psum[k] = 0;
 
         win_enable = 1;
@@ -241,7 +241,7 @@ module pe_conv1d_tb;
         win_enable = 0; mac_ready = 1;
         {iact_sparse_en, wght_sparse_en} = 2'b11;
         {sw_newest, sw_tail, sw_full, wpkt_n_segment, wpkt_n_entry,
-         cfg_m0, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
+         cfg_m0, cfg_c0u, cfg_c0s, cfg_n_segment} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
             vec_file = "build/pe_conv1d_vectors.hex";
@@ -257,7 +257,7 @@ module pe_conv1d_tb;
         while (!$feof(fd)) begin
             r = $fscanf(fd, " %c %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h", tag,
                         c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wnc, c_wfill, c_wdcw,
-                        c_c0u, c_c0s, c_nseg, n_wa, n_wd);
+                        c_c0u, c_c0s, c_n_segment, n_wa, n_wd);
             if (r == 16 && tag == "R") begin
                 // weights: once per row
                 load_weights();
@@ -268,7 +268,7 @@ module pe_conv1d_tb;
                     $display("ERROR row %0d: dense w_dcw %0d != ceil(m0 / 2), m0 %0d", n_rows, c_wdcw, c_m0);
                     n_err = n_err + 1;
                 end
-                cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_seg = c_nseg;
+                cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_segment = c_n_segment;
 
                 for (int e = 0; e < c_E; e = e + 1) begin
                     r = $fscanf(fd, " %c %h %h %h %h %h %h %h", tag, w_isp, w_inc, w_ifill,

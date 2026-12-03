@@ -61,7 +61,7 @@ module mesh_conv_tb;
     logic [NC*8-1:0]   chain = '0;
     logic [NC*12-1:0]  pe_isp = '0, pe_wsp = '0, pe_sgn = '0;
     logic [NC*60-1:0]  pe_c0u = '0, pe_c0s = '0;
-    logic [NC*48-1:0]  pe_nseg = '0;
+    logic [NC*48-1:0]  pe_n_segment = '0;
     logic [NC*72-1:0]  pe_m0 = '0;
     logic [NC*24-1:0]  pe_mode = '0;
 
@@ -107,7 +107,7 @@ module mesh_conv_tb;
         .cfg_iact_mode(iact_mode), .cfg_weight_mode(wght_mode), .cfg_psum_mode(psum_mode),
         .cfg_iact_listen(listen), .cfg_chain_len(chain),
         .cfg_pe_iact_sparse(pe_isp), .cfg_pe_wght_sparse(pe_wsp),
-        .cfg_pe_c0u(pe_c0u), .cfg_pe_c0s(pe_c0s), .cfg_pe_n_seg(pe_nseg),
+        .cfg_pe_c0u(pe_c0u), .cfg_pe_c0s(pe_c0s), .cfg_pe_n_segment(pe_n_segment),
         .cfg_pe_m0(pe_m0), .cfg_pe_mode(pe_mode), .cfg_pe_iact_signed(pe_sgn));
 
     // ------------------------------------------------------------- monitors
@@ -156,7 +156,7 @@ module mesh_conv_tb;
                         default:
                             if (!(dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.i_fresh &&
                                   dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.sw_live >=
-                                  dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.cfg_n_seg))
+                                  dut.g_r[gk / `COLS].g_c[gk % `COLS].u_cl.g_row[g/4].g_col[g%4].u_pe.cfg_n_segment))
                             begin
                                 st_w[gk*12 + g] = st_w[gk*12 + g] + 1;
                                 if (!st_started[gk*12 + g]) st_w0[gk*12 + g] = st_w0[gk*12 + g] + 1;
@@ -294,11 +294,11 @@ module mesh_conv_tb;
     endtask
 
     task automatic read_cluster(input integer k);
-        integer be, db, prd, pwr, words, R, M, sgn, isp, wsp, idcw, wdcw, c0u, c0s, nseg, v, p, s;
+        integer be, db, prd, pwr, words, R, M, sgn, isp, wsp, idcw, wdcw, c0u, c0s, n_segment, v, p, s;
         r = $fscanf(fd, " %c", tag);
         if (tag != "K") fail("bad vector file (K)");
         r = $fscanf(fd, " %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h", be, db, prd, pwr, words, R, M,
-                    sgn, isp, wsp, idcw, wdcw, c0u, c0s, nseg);
+                    sgn, isp, wsp, idcw, wdcw, c0u, c0s, n_segment);
         for (p = 0; p < 3; p = p + 1) begin r = $fscanf(fd, " %h", v); iact_mode[k*6 + p*2 +: 2] = v[1:0]; end
         for (p = 0; p < 3; p = p + 1) begin r = $fscanf(fd, " %h", v); wght_mode[k*3 + p] = v[0]; end
         for (p = 0; p < 4; p = p + 1) begin r = $fscanf(fd, " %h", v); psum_mode[k*8 + p*2 +: 2] = v[1:0]; end
@@ -312,7 +312,7 @@ module mesh_conv_tb;
         for (p = 0; p < 12; p = p + 1) begin
             pe_isp[k*12 + p] = isp[0];  pe_wsp[k*12 + p] = wsp[0];  pe_sgn[k*12 + p] = sgn[0];
             pe_c0u[k*60 + p*5 +: 5] = c0u[4:0];    pe_c0s[k*60 + p*5 +: 5] = c0s[4:0];
-            pe_nseg[k*48 + p*4 +: 4] = nseg[3:0];  pe_m0[k*72 + p*6 +: 6] = M[5:0];
+            pe_n_segment[k*48 + p*4 +: 4] = n_segment[3:0];  pe_m0[k*72 + p*6 +: 6] = M[5:0];
             pe_mode[k*24 + p*2 +: 2] = `MODE_INT8;
         end
         for (s = 0; s < 4; s = s + 1) begin

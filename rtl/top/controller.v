@@ -18,7 +18,7 @@
 // while cmd_sh still holds X (never fully shifted in).
 //
 //   bit 0..46   layer (G_W = 47):
-//     [0] iact_sparse  [1] wght_sparse  [6:2] c0u  [11:7] c0s  [15:12] n_seg
+//     [0] iact_sparse  [1] wght_sparse  [6:2] c0u  [11:7] c0s  [15:12] n_segment
 //     [21:16] m0  [23:22] mode  [24] iact_signed  [28:25] P  [36:29] T
 //     [45:37] W  [46] bias_en
 //     (2026-12-02, no separate fields: dense iacts take c0u words per
@@ -101,7 +101,7 @@ module controller #(
     output wire [NC*12-1:0]         cfg_pe_wght_sparse,
     output wire [NC*60-1:0]         cfg_pe_c0u,
     output wire [NC*60-1:0]         cfg_pe_c0s,
-    output wire [NC*48-1:0]         cfg_pe_n_seg,
+    output wire [NC*48-1:0]         cfg_pe_n_segment,
     output wire [NC*72-1:0]         cfg_pe_m0,
     output wire [NC*24-1:0]         cfg_pe_mode,
     output wire [NC*12-1:0]         cfg_pe_iact_signed,
@@ -121,7 +121,7 @@ module controller #(
     wire              g_wsp  = cmd[1];
     wire [4:0]        g_c0u  = cmd[6:2];
     wire [4:0]        g_c0s  = cmd[11:7];
-    wire [3:0]        g_nseg = cmd[15:12];
+    wire [3:0]        g_n_segment = cmd[15:12];
     wire [5:0]        g_m0   = cmd[21:16];
     wire [1:0]        g_mode = cmd[23:22];
     wire              g_sgn  = cmd[24];
@@ -228,7 +228,7 @@ module controller #(
                 assign cfg_pe_wght_sparse[k*12 + p]     = g_wsp;
                 assign cfg_pe_c0u[(k*12 + p)*5 +: 5]    = g_c0u;
                 assign cfg_pe_c0s[(k*12 + p)*5 +: 5]    = g_c0s;
-                assign cfg_pe_n_seg[(k*12 + p)*4 +: 4]  = g_nseg;
+                assign cfg_pe_n_segment[(k*12 + p)*4 +: 4]  = g_n_segment;
                 assign cfg_pe_m0[(k*12 + p)*6 +: 6]     = g_m0;
                 assign cfg_pe_mode[(k*12 + p)*2 +: 2]   = g_mode;
                 assign cfg_pe_iact_signed[k*12 + p]     = g_sgn;

@@ -38,7 +38,7 @@ module pe_control_tb;
     logic [6:0] wpkt_n_entry;
     logic [5:0] cfg_m0;
     logic [4:0] cfg_c0u, cfg_c0s;
-    logic [3:0] cfg_n_seg;
+    logic [3:0] cfg_n_segment;
 
     logic win_enable, win_ready, win_done;
 
@@ -84,7 +84,7 @@ module pe_control_tb;
     integer fd, r, k, i;
     integer n_cases, n_ops_total, n_err, mode;
     logic [7:0] tag;
-    integer c_isp, c_inc, c_ifill, c_idcw, c_wsp, c_wnc, c_wfill, c_wdcw, c_c0u, c_c0s, c_nseg, c_m0;
+    integer c_isp, c_inc, c_ifill, c_idcw, c_wsp, c_wnc, c_wfill, c_wdcw, c_c0u, c_c0s, c_n_segment, c_m0;
     integer n_ia, n_id, n_wa, n_wd, n_ops;
     integer c_head, c_newest, c_tail, c_full, c_dbase;
 
@@ -133,7 +133,7 @@ module pe_control_tb;
     task automatic run_window();
         integer l;
         got = 0; n_done = 0; wd_cycles = 0; timed_out = 0;
-        wd_limit = 16 * (n_ops + 16 * c_nseg) + 64;
+        wd_limit = 16 * (n_ops + 16 * c_n_segment) + 64;
 
         // start (win_ready sampled at negedge)
         win_enable = 1;
@@ -223,7 +223,7 @@ module pe_control_tb;
         win_enable = 0; mac_ready = 1;
         {iact_sparse_en, wght_sparse_en} = 2'b11;
         {sw_head, sw_newest, sw_tail, sw_dense_base, sw_full, wpkt_n_segment, wpkt_n_entry,
-         cfg_m0, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
+         cfg_m0, cfg_c0u, cfg_c0s, cfg_n_segment} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
             vec_file = "build/pe_control_vectors.hex";
@@ -239,7 +239,7 @@ module pe_control_tb;
         while (!$feof(fd)) begin
             r = $fscanf(fd, " %c %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h", tag,
                         c_isp, c_inc, c_ifill, c_idcw, c_wsp, c_wnc, c_wfill, c_wdcw,
-                        c_c0u, c_c0s, c_nseg, n_ia, n_id, n_wa, n_wd, n_ops,
+                        c_c0u, c_c0s, c_n_segment, n_ia, n_id, n_wa, n_wd, n_ops,
                         c_head, c_newest, c_tail, c_full, c_dbase, c_m0);
             if (r == 23 && tag == "C") begin
                 read_case();
@@ -259,7 +259,7 @@ module pe_control_tb;
                     $display("ERROR case %0d: dense w_dcw %0d != ceil(m0 / 2), m0 %0d", n_cases, c_wdcw, c_m0);
                     n_err = n_err + 1;
                 end
-                cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_seg = c_nseg;
+                cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_segment = c_n_segment;
                 mode = n_cases % 2;
                 run_window();
                 if (mode == 0 && !timed_out) begin

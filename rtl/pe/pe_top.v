@@ -25,7 +25,7 @@
 // already computed, head / tail pointers, no data moved. The first window of
 // a row arrives as one packet with all its segments (reset), every later
 // window as one packet with one new segment.
-// A window starts when the buffer holds cfg_n_seg segments, an iact packet has
+// A window starts when the buffer holds cfg_n_segment segments, an iact packet has
 // arrived since the previous window started (each window brings its own: the
 // reset packet or its new segment -- so segments left over from the previous
 // row never start a window), and the weights are loaded; when its computation
@@ -58,7 +58,7 @@ module pe_top (
     input  wire                        wght_sparse_en,         // 1: weights in CSC, 0: dense
     input  wire [4:0]                  cfg_c0u,                // C0 x U: iacts per segment; dense: also words per segment
     input  wire [4:0]                  cfg_c0s,                // C0 x S: iacts per window
-    input  wire [3:0]                  cfg_n_seg,              // segments per window, ceil(S/U)
+    input  wire [3:0]                  cfg_n_segment,          // segments per window, ceil(S/U)
     input  wire [5:0]                  cfg_m0,                 // M0: output channels = psums (1 .. 32); dense weights: ceil(M0/2) entries per column
     input  wire [1:0]                  cfg_mode,               // `MODE_*, only INT8 implemented
     input  wire                        iact_signed,            // iacts signed (weights always signed)
@@ -145,7 +145,7 @@ module pe_top (
     // a window can start: idle, pe_control idle, a new iact packet, a full
     // window of segments in the buffer, weights loaded
     assign win_ready = (state == S_IDLE) && pc_win_ready && i_fresh &&
-                       (sw_live >= cfg_n_seg) && w_loaded;
+                       (sw_live >= cfg_n_segment) && w_loaded;
 
     // weight status: a weight packet arrived after the last window start
     reg w_new;                          // weight packet committed since the last window start
@@ -183,7 +183,7 @@ module pe_top (
     pe_load #(.IACT(1), .FIFO_DEPTH(2)) u_iact_in (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(iact_sparse_en), .en(load_en), .clear(1'b0),
-        .drop(pc_win_done), .cfg_n_seg(cfg_n_seg), .cfg_c0u(cfg_c0u),
+        .drop(pc_win_done), .cfg_n_segment(cfg_n_segment), .cfg_c0u(cfg_c0u),
         .in_enable(iact_in_enable), .in_ready(iact_in_ready), .in_data(iact_in_data),
         .addr_we(i_addr_we), .addr_waddr(i_addr_waddr), .addr_wdata(i_addr_wdata),
         .data_we(i_data_we), .data_waddr(i_data_waddr), .data_wdata(i_data_wdata),
@@ -196,7 +196,7 @@ module pe_top (
     pe_load #(.IACT(0), .FIFO_DEPTH(2)) u_wght_in (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(wght_sparse_en), .en(load_en), .clear(1'b0),
-        .drop(1'b0), .cfg_n_seg(4'd0), .cfg_c0u(5'd0),
+        .drop(1'b0), .cfg_n_segment(4'd0), .cfg_c0u(5'd0),
         .in_enable(wght_in_enable), .in_ready(wght_in_ready), .in_data(wght_in_data),
         .addr_we(w_addr_we), .addr_waddr(w_addr_waddr), .addr_wdata(w_addr_wdata),
         .data_we(w_data_we), .data_waddr(w_data_waddr), .data_wdata(w_data_wdata),
@@ -239,7 +239,7 @@ module pe_top (
         .iact_sparse_en(iact_sparse_en),
         .sw_head(sw_head), .sw_newest(sw_newest), .sw_tail(sw_tail), .sw_full(sw_full), .sw_dense_base(sw_dense_base),
         .wght_sparse_en(wght_sparse_en), .wpkt_n_segment(w_pkt_n_segment), .wpkt_n_entry(w_pkt_n_entry),
-        .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_seg(cfg_n_seg), .cfg_m0(cfg_m0),
+        .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_segment(cfg_n_segment), .cfg_m0(cfg_m0),
         .win_enable(win_fire), .win_ready(pc_win_ready), .win_done(pc_win_done),
         .i_addr_re0(i_addr_re0), .i_addr_raddr0(i_addr_raddr0), .i_addr_rdata0(i_addr_rdata0),
         .i_addr_re1(i_addr_re1), .i_addr_raddr1(i_addr_raddr1), .i_addr_rdata1(i_addr_rdata1),

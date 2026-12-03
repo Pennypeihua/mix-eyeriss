@@ -20,7 +20,7 @@
 #
 # Zero iacts (data == 0: dense-mode zeros and count-overflow placeholders) do
 # not fetch weights. Window sliding (replacing the front segment) is NOT part
-# of this model yet: segments 0 .. n_seg-1 of the iact SPad are one window.
+# of this model yet: segments 0 .. n_segment-1 of the iact SPad are one window.
 #
 # Output (one per weight-SPad word = one MAC-stage beat, SIMD = 2):
 #   (iact, [(row, weight, gated) for lane 0, 1])   row = psum address
@@ -38,8 +38,8 @@ def pe_window_ops(segments, W, c0u, c0s, iact_dense=False, wght_dense=False):
     """segments: list of iact segments (each C0U ints), W: M0 × C0S weights.
     Returns (images, ops). images = dict of SPad images + config."""
     m0 = len(W)
-    n_seg = math.ceil(c0s / c0u)
-    assert len(segments) == n_seg and all(len(s) == c0u for s in segments)
+    n_segment = math.ceil(c0s / c0u)
+    assert len(segments) == n_segment and all(len(s) == c0u for s in segments)
     i_starts, i_words, i_fill = iact_spad_image(csc_encode_columns(segments, dense=iact_dense))
     w_cols = [[W[m][p] for m in range(m0)] for p in range(c0s)]
     w_starts, w_words, w_fill = weight_spad_image(csc_encode_columns(w_cols, dense=wght_dense))
@@ -47,7 +47,7 @@ def pe_window_ops(segments, W, c0u, c0s, iact_dense=False, wght_dense=False):
     w_dcw = math.ceil(m0 / SIMD) if wght_dense else None
 
     ops = []
-    for k in range(n_seg):
+    for k in range(n_segment):
         for _, [(r, x, _g)] in column_beats(i_starts, i_words, i_fill, 1, k, i_dcw):
             p = k * c0u + r
             if x == 0 or p >= c0s:
@@ -59,7 +59,7 @@ def pe_window_ops(segments, W, c0u, c0s, iact_dense=False, wght_dense=False):
                   i_dcw=i_dcw or 0, i_addr=[] if iact_dense else i_starts, i_data=i_words,
                   w_sparse=int(not wght_dense), w_n_segment=len(w_starts), w_fill=w_fill,
                   w_dcw=w_dcw or 0, w_addr=[] if wght_dense else w_starts, w_data=w_words,
-                  c0u=c0u, c0s=c0s, n_seg=n_seg, m0=m0)
+                  c0u=c0u, c0s=c0s, n_segment=n_segment, m0=m0)
     return images, ops
 
 
@@ -77,13 +77,13 @@ def psums_from_ops(ops, m0, iact_signed=True):
 
 
 def psums_dense(segments, W, c0u, c0s):
-    window = [v for seg in segments for v in seg][:c0s]
+    window = [v for segment in segments for v in segment][:c0s]
     return [sum(W[m][p] * window[p] for p in range(c0s)) for m in range(len(W))]
 
 
 # -----------------------------------------------------------------------------
 # RTL vectors for tb/unit/pe_control_tb.v (hex, one item per line):
-#   C i_sparse i_n_segment i_fill i_dcw w_sparse w_n_segment w_fill w_dcw c0u c0s n_seg
+#   C i_sparse i_n_segment i_fill i_dcw w_sparse w_n_segment w_fill w_dcw c0u c0s n_segment
 #     n_iaddr n_idata n_waddr n_wdata n_ops
 #     sw_head sw_newest sw_tail sw_full(9b mask) sw_dense_base m0
 #   <iact addr words> <iact data words> <weight addr words> <weight data words>
@@ -95,7 +95,7 @@ def psums_dense(segments, W, c0u, c0s):
 #   x: C0 × width iacts, W: M0 × C0 × S weights, stride U
 #   iact segment j = positions j*U .. j*U+U-1, all channels, r = u*C0 + c
 #   weight column p = s*C0 + c
-#   window e = segments e .. e + n_seg - 1, n_seg = ceil(S / U); it produces
+#   window e = segments e .. e + n_segment - 1, n_segment = ceil(S / U); it produces
 #   output column e (M0 psums).
 # Window sliding in the RTL (2026-10-14, paper §IV-A): one segment replaced
 # per slide -- the iact SPads are a sliding-window buffer (golden/pe_load.py IactSlidingWindow); window 0
@@ -122,21 +122,21 @@ def pe_conv1d(x, W, u, iact_dense=False, wght_dense=False):
     loads[e] = segment indices written into the iact SPad before window e."""
     c0, s = len(x), len(W[0][0])
     E = (len(x[0]) - s) // u + 1
-    n_seg = math.ceil(s / u)
-    segs = row_segments(x, u)
-    segs += [[0] * (c0 * u)] * max(0, E - 1 + n_seg - len(segs))
+    n_segment = math.ceil(s / u)
+    segment_list = row_segments(x, u)
+    segment_list += [[0] * (c0 * u)] * max(0, E - 1 + n_segment - len(segment_list))
     Wm = weight_matrix(W)
     windows, loads = [], []
     for e in range(E):
-        loads.append(list(range(n_seg)) if e == 0 else [e + n_seg - 1])
-        windows.append(pe_window_ops(segs[e:e + n_seg], Wm, c0 * u, c0 * s, iact_dense, wght_dense))
+        loads.append(list(range(n_segment)) if e == 0 else [e + n_segment - 1])
+        windows.append(pe_window_ops(segment_list[e:e + n_segment], Wm, c0 * u, c0 * s, iact_dense, wght_dense))
     return windows, loads
 
 
 # -----------------------------------------------------------------------------
 # PE 1D-conv vectors for tb/pe/pe_conv1d_tb.v (v1 = full iact reload per window)
 #   R <c0> <u> <s> <m0> <E> <iact_signed> <w_sparse> <w_n_segment> <w_fill> <w_dcw>
-#     <c0u> <c0s> <n_seg> <n_waddr> <n_wdata>
+#     <c0u> <c0s> <n_segment> <n_waddr> <n_wdata>
 #   <weight addr words> <weight data words>
 #   per window:
 #   W <i_sparse> <i_n_segment> <i_fill> <i_dcw> <n_iaddr> <n_idata> <n_ops>
@@ -184,7 +184,7 @@ def write_conv1d_vectors(out_dir, seed=0, cases=None, name="pe_conv1d"):
             m0, c0, s = len(c["W"]), len(c["x"]), len(c["W"][0][0])
             f.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
                     + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_n_segment", "w_fill", "w_dcw",
-                                                       "c0u", "c0s", "n_seg"))
+                                                       "c0u", "c0s", "n_segment"))
                     + f" {len(img0['w_addr']):x} {len(img0['w_data']):x}\n")
             for v in img0["w_addr"] + img0["w_data"]:
                 f.write(f"{v:x}\n")
@@ -207,7 +207,7 @@ def write_conv1d_vectors(out_dir, seed=0, cases=None, name="pe_conv1d"):
 # pe_top vectors for tb/pe/pe_top_conv1d_tb.v: the same rows as above, sent
 # through the PE input ports as load packets (golden/pe_load.py), plus a psum
 # coming from the PE below for every window (Eyeriss v2 §III-C-3).
-#   R <c0> <u> <s> <m0> <E> <iact_signed> <w_sparse> <w_dcw> <c0u> <c0s> <n_seg> <n_wbeats>
+#   R <c0> <u> <s> <m0> <E> <iact_signed> <w_sparse> <w_dcw> <c0u> <c0s> <n_segment> <n_wbeats>
 #   <weight packet beats>
 #   per window:
 #   W <i_sparse> <i_dcw> <n_ibeats>
@@ -233,23 +233,23 @@ def write_pe_top_vectors(out_dir, seed=0, cases=None, name="pe_top_conv1d"):
             w_beats = encode_packet("weight", img0["w_addr"] or [0] * img0["w_n_segment"],
                                     img0["w_data"], img0["w_fill"], not img0["w_sparse"])
             f.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
-                    + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_dcw", "c0u", "c0s", "n_seg"))
+                    + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_dcw", "c0u", "c0s", "n_segment"))
                     + f" {len(w_beats):x}\n")
             for v in w_beats:
                 f.write(f"{v:x}\n")
             # sliding iact packets; check the buffer holds exactly each window's segments
-            n_seg, c0u = img0["n_seg"], img0["c0u"]
+            n_segment, c0u = img0["n_segment"], img0["c0u"]
             dense = not img0["i_sparse"]
-            segs = row_segments(c["x"], c["u"])
-            segs += [[0] * c0u] * max(0, len(c["windows"]) - 1 + n_seg - len(segs))
-            pkts = iact_row_packets(segs[:len(c["windows"]) - 1 + n_seg], n_seg, dense)
+            segment_list = row_segments(c["x"], c["u"])
+            segment_list += [[0] * c0u] * max(0, len(c["windows"]) - 1 + n_segment - len(segment_list))
+            pkts = iact_row_packets(segment_list[:len(c["windows"]) - 1 + n_segment], n_segment, dense)
             sw = IactSlidingWindow()
             for e, pk in enumerate(pkts):
                 if e:
                     sw.drop(dense, c0u)
-                sw.load(pk, dense, n_seg)
-                for kk in range(n_seg):
-                    exp = csc_encode_columns([segs[e + kk]], dense=dense)
+                sw.load(pk, dense, n_segment)
+                for kk in range(n_segment):
+                    exp = csc_encode_columns([segment_list[e + kk]], dense=dense)
                     assert sw.segment_words(kk, dense, c0u) == \
                         [((cn & 0xF) << 8) | (d & 0xFF) for d, cn in zip(exp.data, exp.count)]
             for e, (img, _ops) in enumerate(c["windows"]):
@@ -363,7 +363,7 @@ def gen_cases(rng, n_random=500):
     add([[1] * 4] * 3, [[0] * 11] * 4, 4, 11)
     add([[7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]], [[_nz(rng) for _ in range(16)] for _ in range(32)], 16, 16)
     # iact count-overflow placeholder (data 0, count 15): needs > 15 zeros in
-    # one segment, so C0U > 16 (here C0 = 4, U = 5, S = 4 -> n_seg = 1, the
+    # one segment, so C0U > 16 (here C0 = 4, U = 5, S = 4 -> n_segment = 1, the
     # tail p >= C0S is skipped). The placeholder must not fetch weights.
     add([[3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0]],
         [[_nz(rng) for _ in range(16)] for _ in range(8)], 20, 16)
@@ -373,12 +373,12 @@ def gen_cases(rng, n_random=500):
         u = rng.randint(1, 4)
         s = rng.randint(1, 16 // c0)
         c0u, c0s = c0 * u, c0 * s
-        n_seg = math.ceil(c0s / c0u)
-        if n_seg > 9:
+        n_segment = math.ceil(c0s / c0u)
+        if n_segment > 9:
             continue
         m0 = rng.randint(1, 32)
         isp, wsp = rng.choice([0.0, 0.3, 0.6, 0.9]), rng.choice([0.0, 0.3, 0.6, 0.9, 1.0])
-        segments = [[0 if rng.random() < isp else _nz(rng) for _ in range(c0u)] for _ in range(n_seg)]
+        segments = [[0 if rng.random() < isp else _nz(rng) for _ in range(c0u)] for _ in range(n_segment)]
         W = [[0 if rng.random() < wsp else _nz(rng) for _ in range(c0s)] for _ in range(m0)]
         add(segments, W, c0u, c0s, idn=(i % 5 == 3), wdn=(i % 5 == 4))
     return cases
@@ -410,17 +410,17 @@ def gen_sw_cases(rng, n_rows=60):
             s = rng.randint(1, 16 // c0)
             idn = rng.random() < 0.25
         c0u, c0s = c0 * u, c0 * s
-        n_seg = math.ceil(c0s / c0u)
-        if n_seg > 9:
+        n_segment = math.ceil(c0s / c0u)
+        if n_segment > 9:
             continue
         m0 = rng.randint(1, 32)
         isp = 0.0 if row < 4 else rng.choice([0.0, 0.3, 0.6, 0.9])
         wsp = rng.choice([0.0, 0.3, 0.6, 0.9])
-        segs = [[0 if rng.random() < isp else _nz(rng) for _ in range(c0u)]
-                for _ in range(n_seg + rng.randint(1, 10))]
+        segment_list = [[0 if rng.random() < isp else _nz(rng) for _ in range(c0u)]
+                for _ in range(n_segment + rng.randint(1, 10))]
         W = [[0 if rng.random() < wsp else _nz(rng) for _ in range(c0s)] for _ in range(m0)]
         try:
-            pkts = iact_row_packets(segs, n_seg, idn)
+            pkts = iact_row_packets(segment_list, n_segment, idn)
         except AssertionError:
             continue
         sw = IactSlidingWindow()
@@ -428,16 +428,16 @@ def gen_sw_cases(rng, n_rows=60):
         for e, pk in enumerate(pkts):
             if e:
                 sw.drop(idn, c0u)
-            sw.load(pk, idn, n_seg)
+            sw.load(pk, idn, n_segment)
             if sw.live_words(idn, c0u) > 16:
                 row_cases = []
                 break
             try:
-                img, ops = pe_window_ops(segs[e:e + n_seg], W, c0u, c0s, idn, False)
+                img, ops = pe_window_ops(segment_list[e:e + n_segment], W, c0u, c0s, idn, False)
             except AssertionError:
                 row_cases = []
                 break
-            assert psums_from_ops(ops, m0) == psums_dense(segs[e:e + n_seg], W, c0u, c0s)
+            assert psums_from_ops(ops, m0) == psums_dense(segment_list[e:e + n_segment], W, c0u, c0s)
             img = dict(img, i_addr=list(sw.addr), i_data=list(sw.data))
             sw_st = dict(head=sw.head, newest=sw.newest, tail=sw.tail, dense_base=sw.dense_base,
                            full=sum(1 << i for i, f in enumerate(sw.full) if f))
@@ -456,7 +456,7 @@ def write_rtl_vectors(out_dir, seed=0):
         for img, ops, rs in cases:
             f.write("C " + " ".join(f"{img[k]:x}" for k in (
                 "i_sparse", "i_n_segment", "i_fill", "i_dcw", "w_sparse", "w_n_segment", "w_fill",
-                "w_dcw", "c0u", "c0s", "n_seg")) +
+                "w_dcw", "c0u", "c0s", "n_segment")) +
                 f" {len(img['i_addr']):x} {len(img['i_data']):x} {len(img['w_addr']):x}"
                 f" {len(img['w_data']):x} {len(ops):x}" +
                 f" {rs['head']:x} {rs['newest']:x} {rs['tail']:x} {rs['full']:x} {rs['dense_base']:x}"
@@ -484,15 +484,15 @@ if __name__ == "__main__":
             continue
         m0 = rng.randint(1, 32)
         sp = rng.random()
-        segs = [[0 if rng.random() < sp else _nz(rng) for _ in range(c0u)]
+        segment_list = [[0 if rng.random() < sp else _nz(rng) for _ in range(c0u)]
                 for _ in range(math.ceil(c0s / c0u))]
         W = [[0 if rng.random() < sp else _nz(rng) for _ in range(c0s)] for _ in range(m0)]
         for idn, wdn in ((False, False), (True, False), (False, True), (True, True)):
             try:
-                _, ops = pe_window_ops(segs, W, c0u, c0s, idn, wdn)
+                _, ops = pe_window_ops(segment_list, W, c0u, c0s, idn, wdn)
             except AssertionError:
                 continue
-            assert psums_from_ops(ops, m0) == psums_dense(segs, W, c0u, c0s)
+            assert psums_from_ops(ops, m0) == psums_dense(segment_list, W, c0u, c0s)
             n += 1
     print(f"op stream == dense window psums: PASS ({n}/{n})")
 

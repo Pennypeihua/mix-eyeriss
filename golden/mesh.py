@@ -132,12 +132,12 @@ def check_psum_chain(modes, dims):
 def pe_work(xr, Wr, M, C0, S, iact_dense, wght_dense, signed, label, U=1):
     """One PE's row: iact packets per window, weight packet beats, psums."""
     E = (len(xr[0]) - S) // U + 1
-    n_seg = math.ceil(S / U)
+    n_segment = math.ceil(S / U)
     m = map_pe(xr, Wr, M, C0, S, U, signed, iact_dense, wght_dense, layer=label)
     img = m.windows[0][0]
-    segs = row_segments(xr, U)
-    segs += [[0] * (C0 * U)] * max(0, E - 1 + n_seg - len(segs))
-    pkts = iact_row_packets(segs[:E - 1 + n_seg], n_seg, iact_dense)
+    segment_list = row_segments(xr, U)
+    segment_list += [[0] * (C0 * U)] * max(0, E - 1 + n_segment - len(segment_list))
+    pkts = iact_row_packets(segment_list[:E - 1 + n_segment], n_segment, iact_dense)
     w = encode_packet("weight", img["w_addr"] or [0] * img["w_n_segment"], img["w_data"], img["w_fill"], wght_dense)
     return pkts, w, m.ref
 
@@ -155,7 +155,7 @@ def new_cluster(M, R_used, C0, S, iact_dense, wght_dense, signed, E, U=1):
     return dict(P=1, bias_en=0, do_bias=0, psum_rd=0, psum_wr=0, words=-(-M // 2) * E, R=R_used, M=M,
                 sgn=int(signed), isp=int(not iact_dense), wsp=int(not wght_dense),
                 idcw=C0 * U if iact_dense else 0, wdcw=-(-M // 2) if wght_dense else 0,
-                c0u=C0 * U, c0s=C0 * S, nseg=math.ceil(S / U), imode=[UNI] * 3, wmode=[0] * 3, pmode=[0] * 4,
+                c0u=C0 * U, c0s=C0 * S, n_segment=math.ceil(S / U), imode=[UNI] * 3, wmode=[0] * 3, pmode=[0] * 4,
                 listen=[0] * N_PE, chain=[R_used] * PE_COLS, bias=[[] for _ in range(4)],
                 out=[[] for _ in range(4)])
 
@@ -728,7 +728,7 @@ def scenarios_8x2(seed=2):
 # tb/mesh/mesh_conv_tb.v vectors (hex):
 #   L <n clusters> <P>
 #   per cluster:  K <bias_en> <do_bias> <psum_rd> <psum_wr> <psum words> <used PE rows> <M>
-#                   <iact_signed> <i_sparse> <w_sparse> <i_dcw> <w_dcw> <c0u> <c0s> <n_seg>
+#                   <iact_signed> <i_sparse> <w_sparse> <i_dcw> <w_dcw> <c0u> <c0s> <n_segment>
 #                   <iact mode × 3> <weight mode × 3> <psum mode × 4> <listen × 12> <chain × 4>
 #   per cluster:  4 lines bias stream per psum bank          <n> <words>
 #   per pass:     Q, then per cluster 3 weight + 3 iact streams
@@ -745,7 +745,7 @@ def write_vectors(scens, path, tweak=None):
             for c in cls:
                 f.write("K " + " ".join(f"{c[k]:x}" for k in (
                     "bias_en", "do_bias", "psum_rd", "psum_wr", "words", "R", "M", "sgn", "isp", "wsp",
-                    "idcw", "wdcw", "c0u", "c0s", "nseg"))
+                    "idcw", "wdcw", "c0u", "c0s", "n_segment"))
                     + " " + " ".join(f"{v:x}" for v in c["imode"] + c["wmode"] + c["pmode"] + c["listen"] + c["chain"])
                     + "\n")
             for c in cls:

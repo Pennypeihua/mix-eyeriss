@@ -7,7 +7,7 @@ The ROM holds no values of its own: every beat, psum_in and expected psum_out
 is copied from the golden vector file that pe_top_conv1d_tb uses.
 
   row  [39:0]  {wsp, wdcw[6:0], isp, idcw[4:0], c0u[4:0], c0s[4:0],
-                n_seg[3:0], m0[5:0], signed, E[4:0]}
+                n_segment[3:0], m0[5:0], signed, E[4:0]}
   beat [25:0]  {last beat of the row, is_iact, data[23:0]}
                 weight packet first, then the iact packet of every window
   pin  [39:0]  {b[19:0], a[19:0]}                psum_in,  one per transfer
@@ -34,7 +34,7 @@ def parse(path):
     rows, beats, pin, pout = [], [], [], []
     while p < len(tok):
         assert nxt() == "R"
-        c0, u, s, m0, E, sgn, wsp, wdcw, c0u, c0s, nseg, n_wb = [int(nxt(), 16) for _ in range(12)]
+        c0, u, s, m0, E, sgn, wsp, wdcw, c0u, c0s, n_segment, n_wb = [int(nxt(), 16) for _ in range(12)]
         n_out = (m0 + 1) // 2
         rb = [(0, int(nxt(), 16)) for _ in range(n_wb)]
         isp = idcw = None
@@ -54,7 +54,7 @@ def parse(path):
                 pout.append(last << 40 | b << 20 | a)
         beats += [(int(k == len(rb) - 1) << 25) | (kind << 24) | v for k, (kind, v) in enumerate(rb)]
         rows.append(wsp << 39 | wdcw << 32 | isp << 31 | idcw << 26 | c0u << 21 | c0s << 16
-                    | nseg << 12 | m0 << 6 | sgn << 5 | E)
+                    | n_segment << 12 | m0 << 6 | sgn << 5 | E)
     return rows, beats, pin, pout
 
 

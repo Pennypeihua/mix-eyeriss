@@ -37,7 +37,7 @@ from noc_local import deliver
 from pe_load import KINDS
 
 MODE_INT8 = 2
-LAYER_FIELDS = [("isp", 1), ("wsp", 1), ("c0u", 5), ("c0s", 5), ("nseg", 4),
+LAYER_FIELDS = [("isp", 1), ("wsp", 1), ("c0u", 5), ("c0s", 5), ("n_segment", 4),
                 ("m0", 6), ("mode", 2), ("sgn", 1), ("P", 4), ("T", 8), ("W", 9), ("bias_en", 1)]
 CLUSTER_FIELDS = [("listen", 2, 12), ("imode", 2, 3), ("wmode", 1, 3), ("chain", 2, 1), ("role", 2, 1)]
 G_W = sum(w for _, w in LAYER_FIELDS)
@@ -73,7 +73,7 @@ def from_mesh(sc, dims):
 def _cluster_dict(v):
     c = v["cfg"]
     return dict(isp=c["i_sparse"], idcw=c["i_dcw"], wsp=c["w_sparse"], wdcw=c["w_dcw"], c0u=c["c0u"],
-                c0s=c["c0s"], nseg=c["n_seg"], M=c["M"], sgn=c["iact_signed"], listen=c["listen"],
+                c0s=c["c0s"], n_segment=c["n_segment"], M=c["M"], sgn=c["iact_signed"], listen=c["listen"],
                 chain=c["chain"], imode=[0] * 3, wmode=[0] * 3, pmode=[0] * 4, bias_en=c["bias_en"],
                 do_bias=1, psum_rd=1, psum_wr=int(c["P"] > 1), words=c["words"], R=c["R"])
 
@@ -150,8 +150,8 @@ def weight_packets(beats, sparse):
     k, n, pos = KINDS["weight"], 0, 0
     while pos < len(beats):
         hdr = beats[pos]
-        n_segment, fill = hdr & ((1 << k["nseg_w"]) - 1), (hdr >> k["nseg_w"]) & ((1 << k["nentry_w"]) - 1)
-        pos += 1 + (-(-n_segment // k["apb"]) if sparse else 0) + fill
+        pkt_n_segment, fill = hdr & ((1 << k["nsegment_w"]) - 1), (hdr >> k["nsegment_w"]) & ((1 << k["nentry_w"]) - 1)
+        pos += 1 + (-(-pkt_n_segment // k["apb"]) if sparse else 0) + fill
         n += 1
     _need(pos == len(beats), "weight beats end inside a packet")
     return n
@@ -187,7 +187,7 @@ def fields(rec):
     T, P = len(tiles), len(tiles[0]["passes"])
     _need(all(len(t["passes"]) == P for t in tiles), "tiles with different pass counts")
     c0 = cls[0]
-    for key in ("isp", "idcw", "wsp", "wdcw", "c0u", "c0s", "nseg", "M", "sgn", "words"):
+    for key in ("isp", "idcw", "wsp", "wdcw", "c0u", "c0s", "n_segment", "M", "sgn", "words"):
         _need(all(c[key] == c0[key] for c in cls), f"{key} differs between clusters")
     # dense iacts: one iact per word, so the words per segment are C0U; the
     # PE takes both from c0u (no separate field, 2026-12-02)
@@ -220,7 +220,7 @@ def fields(rec):
                 for s in pc[k][1]:
                     _need(len(s) <= IACT["depth"] and len(s) < 1 << LEN_W, f"iact stream of {len(s)} words")
     lay = dict(isp=c0["isp"], wsp=c0["wsp"], c0u=c0["c0u"], c0s=c0["c0s"],
-               nseg=c0["nseg"], m0=m0, mode=MODE_INT8, sgn=c0["sgn"], P=P, T=T, W=W, bias_en=bias_en)
+               n_segment=c0["n_segment"], m0=m0, mode=MODE_INT8, sgn=c0["sgn"], P=P, T=T, W=W, bias_en=bias_en)
     per = [dict(listen=c["listen"], imode=c["imode"], wmode=c["wmode"], chain=[c["chain"][0]], role=[ro])
            for c, ro in zip(cls, roles)]
     return lay, per

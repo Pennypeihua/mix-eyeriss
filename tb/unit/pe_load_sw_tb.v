@@ -22,7 +22,7 @@ module pe_load_sw_tb;
     always #5 clk = ~clk;
 
     logic        sparse_en, en, clear, drop;
-    logic [3:0]  cfg_n_seg;
+    logic [3:0]  cfg_n_segment;
     logic [4:0]  cfg_c0u;
     logic        in_enable, in_ready;
     logic [23:0] in_data;
@@ -54,7 +54,7 @@ module pe_load_sw_tb;
     string  vec_file;
     integer fd, r, k, ev;
     logic [7:0] tag;
-    integer c_dense, c_dcw, c_nseg, c_nev;
+    integer c_dense, c_dcw, c_n_segment, c_nev;
     integer n_rows, n_events, n_err;
 
     // ------------------------------------------------------------- helpers
@@ -147,7 +147,7 @@ module pe_load_sw_tb;
     initial begin
         n_rows = 0; n_events = 0; n_err = 0; n_writes = 0; n_late = 0; n_early_viol = 0;
         in_enable = 0; in_data = 0; clear = 0; drop = 0; sparse_en = 1; en = 1;
-        cfg_n_seg = 1; cfg_c0u = 1;
+        cfg_n_segment = 1; cfg_c0u = 1;
 
         if (!$value$plusargs("vec=%s", vec_file))
             vec_file = "build/pe_load_sw_vectors.hex";
@@ -160,10 +160,10 @@ module pe_load_sw_tb;
         #1 rst_n = 1;
 
         while (!$feof(fd)) begin
-            r = $fscanf(fd, " %c %h %h %h %h", tag, c_dense, c_dcw, c_nseg, c_nev);
+            r = $fscanf(fd, " %c %h %h %h %h", tag, c_dense, c_dcw, c_n_segment, c_nev);
             if (r == 5 && tag == "S") begin
                 wait_idle();
-                sparse_en = !c_dense; cfg_c0u = c_dcw; cfg_n_seg = c_nseg;
+                sparse_en = !c_dense; cfg_c0u = c_dcw; cfg_n_segment = c_n_segment;
                 ev = 0;
                 while (ev < c_nev) begin
                     r = $fscanf(fd, " %c", tag);

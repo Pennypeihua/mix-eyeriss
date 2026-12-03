@@ -61,7 +61,7 @@ module eyeriss_top #(
     wire [NC*24-1:0] listen, m_mode;
     wire [NC*12-1:0] isp, wsp, sgn;
     wire [NC*60-1:0] c0u, c0s;
-    wire [NC*48-1:0] nseg;
+    wire [NC*48-1:0] n_segment;
     wire [NC*72-1:0] m0;
     wire [NC-1:0]    w_done;
 
@@ -76,7 +76,7 @@ module eyeriss_top #(
         .cfg_iact_mode(imode), .cfg_weight_mode(wmode), .cfg_psum_mode(pmode),
         .cfg_iact_listen(listen), .cfg_chain_len(chain),
         .cfg_pe_iact_sparse(isp), .cfg_pe_wght_sparse(wsp),
-        .cfg_pe_c0u(c0u), .cfg_pe_c0s(c0s), .cfg_pe_n_seg(nseg), .cfg_pe_m0(m0), .cfg_pe_mode(m_mode),
+        .cfg_pe_c0u(c0u), .cfg_pe_c0s(c0s), .cfg_pe_n_segment(n_segment), .cfg_pe_m0(m0), .cfg_pe_mode(m_mode),
         .cfg_pe_iact_signed(sgn), .weight_req(weight_req));
 
     mesh_top #(.ROWS(ROWS), .COLS(COLS), .RAM_STYLE(RAM_STYLE), .CFG_W(CFG_W), .PASS_W(PASS_W),
@@ -94,7 +94,7 @@ module eyeriss_top #(
         .cfg_iact_mode(imode), .cfg_weight_mode(wmode), .cfg_psum_mode(pmode),
         .cfg_iact_listen(listen), .cfg_chain_len(chain),
         .cfg_pe_iact_sparse(isp), .cfg_pe_wght_sparse(wsp),
-        .cfg_pe_c0u(c0u), .cfg_pe_c0s(c0s), .cfg_pe_n_seg(nseg), .cfg_pe_m0(m0), .cfg_pe_mode(m_mode),
+        .cfg_pe_c0u(c0u), .cfg_pe_c0s(c0s), .cfg_pe_n_segment(n_segment), .cfg_pe_m0(m0), .cfg_pe_mode(m_mode),
         .cfg_pe_iact_signed(sgn), .weight_req({NC{weight_req}}), .w_done(w_done));
 
 endmodule

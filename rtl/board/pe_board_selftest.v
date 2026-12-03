@@ -67,7 +67,7 @@ module pe_board_selftest #(
     reg  [6:0] rom_w_dcw;              // ROM field kept (golden/pe_board_rom.py); pe_top uses cfg_m0
     reg  [4:0] rom_i_dcw;              // ROM field kept (golden/pe_board_rom.py); pe_top uses cfg_c0u
     reg  [4:0] cfg_c0u, cfg_c0s, cfg_e;
-    reg  [3:0] cfg_n_seg;
+    reg  [3:0] cfg_n_segment;
     reg  [5:0] cfg_m0;
     wire [4:0] n_out = ({1'b0, cfg_m0} + 7'd1) >> 1;
 
@@ -91,11 +91,11 @@ module pe_board_selftest #(
         if (!rst_n) begin
             st <= ST_LOAD;
             {wght_sparse_en, rom_w_dcw, iact_sparse_en, rom_i_dcw,
-             cfg_c0u, cfg_c0s, cfg_n_seg, cfg_m0, iact_signed, cfg_e} <= 40'd0;
+             cfg_c0u, cfg_c0s, cfg_n_segment, cfg_m0, iact_signed, cfg_e} <= 40'd0;
         end else case (st)
             ST_LOAD: begin
                 {wght_sparse_en, rom_w_dcw, iact_sparse_en, rom_i_dcw,
-                 cfg_c0u, cfg_c0s, cfg_n_seg, cfg_m0, iact_signed, cfg_e} <= row_data;
+                 cfg_c0u, cfg_c0s, cfg_n_segment, cfg_m0, iact_signed, cfg_e} <= row_data;
                 st <= ST_START;
             end
             ST_START: st <= ST_RUN;
@@ -210,7 +210,7 @@ module pe_board_selftest #(
         .clk(clk), .rst_n(rst_n),
         .iact_sparse_en(iact_sparse_en),
         .wght_sparse_en(wght_sparse_en),
-        .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_seg(cfg_n_seg), .cfg_m0(cfg_m0),
+        .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_segment(cfg_n_segment), .cfg_m0(cfg_m0),
         .cfg_mode(`MODE_INT8), .iact_signed(iact_signed),
         .iact_in_enable(a_enable && a_iact),  .iact_in_ready(iact_in_ready),
         .iact_in_data(beat_data[23:0]),
