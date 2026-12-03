@@ -20,8 +20,8 @@ D1 的影響只在功耗，不影響結果：被 gate 的 lane 不讀也不寫 p
 
 | # | 問題 | 決定 | 依據 | 決定日期 | 證據 |
 |---|---|---|---|---|---|
-| B1 | weight port 在未壓縮時要不要吃 3×8b | **不要**。weight 不管壓不壓縮都是一拍一個 24b word（2×12b pair），不做 3→2 重新打包 | §III-C 的「3×8b 未壓縮或 2×12b pair」只舉 iact 為例；Table II 只寫 weight router 24b/port | 2026-10-27 | `pe_load.v`、`golden/pe_load.py` |
-| B2 | 未壓縮 weight 的 count 由誰保證是 0 | **PE 自己清**：`pe_load` 在 `!sparse_en` 時把兩個 lane 的 count 欄位寫成 0，不管 beat 帶什麼 | §IV-A：未壓縮模式 count 固定為 0 | 2026-10-27 | `pe_load_tb`（`-DWEIGHT`，一半的 dense 封包故意在 count 欄位塞垃圾） |
+| B1 | weight port 在未壓縮時要不要吃 3×8b | **要**（2026-12-03 改，原 2026-10-27 決定「不要」）：dense weight 一拍 3 個 8b，第一個放 [7:0]；每個 column 的 M0 個值從新的一拍開始，佔 ceil(M0/3) 拍，最後一拍沒用到的欄位填 0、PE 不看。`pe_load` 兩個值湊成一個 entry 再寫（同一拍內湊不到就暫存到下一拍，`wd_hold`），一個 cycle 最多寫一個 entry；奇數 M0 由 PE 補 0（`pe_load` 接 `cfg_m0`）。header 的 `pkt_n_entry` 還是 SPad 格數 = C0S × ceil(M0/2)。sparse weight 不變（一拍一個 24b entry） | §III-C 的「3×8b 未壓縮或 2×12b pair」只舉 iact 為例，weight 照同樣的 24b 打包是本專題決定；column 對齊、拍內順序、PE 補 0 都是使用者決定 | 2026-10-27、2026-12-03 | `golden/pe_load.py`（encode / decode 要 m0）、`pe_load_tb`（`-DWEIGHT`，奇數 M0、一半封包在沒用到的欄位塞垃圾）、`spad_limit_tb`（16 column × M0 12 / 13） |
+| B2 | 未壓縮 weight 的 count 由誰保證是 0 | **PE 自己寫 0**：2026-12-03 起 dense weight beat 只帶 8b 值（B1），`pe_load` 組 entry 時兩個 lane 的 count 都寫 0 | §IV-A：未壓縮模式 count 固定為 0 | 2026-10-27、2026-12-03 | `pe_load_tb`（`-DWEIGHT`） |
 | B4 | weight 是 signed 還是 unsigned | **signed**（8b 二補數）。iact 照論文可設定 signed / unsigned | §II 只說 iact 可設定 signed / unsigned，沒提 weight（原 Q2-b） | 2026-10-28 | `golden/conv.py` `check_operands` |
 | B5 | PE mapping 的上限 | M0 ≤ 32、C0·S ≤ 16（iact window）、壓縮後 weight ≤ 192 個 12b pair（含 count overflow 佔位與 SIMD 補零）。另外檢查本專題 SPad 排法需要的：⌈S/U⌉ ≤ 9 段、每個 window 實際存的 iact word ≤ 16。mapping / tiling 不做搜尋，只接受給定的 M0/C0/S/U | §IV-A（SPad 大小 → 上限）；論文沒公開 mapper | 2026-10-28 | `golden/pe_mapping.py`、`golden/test_golden.py` |
 | B6 | router port 編號 | iact：0 local（src GLB、dst PE cluster）、1 N、2 S、3 H。weight：0 local（src GLB、dst 一列 PE）、1 H。psum：0 GLB、1 PE column（src 最上面的 PE、dst 最下面的 PE）、2 垂直（src 來自北、dst 往南） | §III-C 只描述連到哪裡，沒給編號 | 2026-11-07 | `noc_mesh_*.v`、`golden/noc_router.py` |

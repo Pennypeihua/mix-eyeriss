@@ -145,13 +145,14 @@ def check_roles(roles, dims, P):
         _need(not inside, f"column {c}: chain without an end")
 
 
-def weight_packets(beats, sparse):
+def weight_packets(beats, sparse, m0):
     """Number of weight packets in the beats a PE receives (pe_load format)."""
     k, n, pos = KINDS["weight"], 0, 0
     while pos < len(beats):
         hdr = beats[pos]
         pkt_n_segment, fill = hdr & ((1 << k["nsegment_w"]) - 1), (hdr >> k["nsegment_w"]) & ((1 << k["nentry_w"]) - 1)
-        pos += 1 + (-(-pkt_n_segment // k["apb"]) if sparse else 0) + fill
+        # sparse: header + address beats + one entry per beat; dense: ceil(m0 / 3) beats per column
+        pos += 1 + (-(-pkt_n_segment // k["apb"]) + fill if sparse else pkt_n_segment * -(-m0 // 3))
         n += 1
     _need(pos == len(beats), "weight beats end inside a packet")
     return n
@@ -176,7 +177,7 @@ def check_weight_packets(rec):
                     n = [0] * 4
                     for s in arriving:
                         for j, beats in enumerate(deliver([s], [0] * 4, 4)):
-                            n[j] += weight_packets(beats, c["wsp"])
+                            n[j] += weight_packets(beats, c["wsp"], c["M"])
                     want = [1 if plane < c["chain"][j] else 0 for j in range(4)]
                     _need(n == want, f"tile {t} pass {q} cluster {k} PE row {plane}: weight packets {n}, expected {want}")
 

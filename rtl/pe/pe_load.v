@@ -58,6 +58,12 @@
 //
 // IACT = 0 -- weight: a new header is taken whenever en; `loaded` drops until
 // the new packet is complete. drop / cfg_n_segment / cfg_c0u / sw_* unused.
+// Dense weights (2026-12-03, B1): 3 × 8b values per beat, value 0 in [7:0];
+// each column of M0 values starts on a new beat. Two values make one entry
+// {4'b0, row 2k+1, 4'b0, row 2k}; a value that cannot be paired inside its
+// beat is held for the next beat (wd_hold); for odd M0 the column's last
+// value is written with a zero pad lane (§IV-B). One entry per cycle at most.
+// Unused fields of a column's last beat are ignored.
 //
 // Reference: golden/pe_load.py
 // -----------------------------------------------------------------------------
@@ -84,6 +90,7 @@ module pe_load #(
     input  wire                 drop,                   // iact: window computed, free the oldest segment
     input  wire [3:0]           cfg_n_segment,          // iact: segments per window, ceil(S/U)
     input  wire [4:0]           cfg_c0u,                // iact: C0 x U; dense: words per segment (<= 16)
+    input  wire [5:0]           cfg_m0,                 // weight dense: M0, values per column
 
     // ---- input port (Table II: 24b, enable/ready)
     input  wire                 in_enable,              // in_data valid
@@ -147,9 +154,15 @@ module pe_load #(
     reg [3:0]        addr_wr_idx;                   // address index of the next address write
     reg [ADDR_W-1:0] last_addr_rel;                 // relative start of the last segment
 
-    // elements per data beat: iact sparse 2 x 12b, iact dense 3 x 8b, weight 1 x 24b
+    // elements per data beat: iact sparse 2 x 12b, iact dense 3 x 8b, weight
+    // sparse 1 x 24b (weight dense: see wd_* below)
     wire dense_unpack        = IACT && !sparse_en; // 3 × 8b per beat
     wire [2:0] data_per_beat = IACT ? (sparse_en ? 3'd2 : 3'd3) : 3'd1;
+
+    // weight dense registers: held value, row of the next value in its column
+    reg        wd_hold_valid;
+    reg [7:0]  wd_hold;
+    reg [5:0]  wd_row;
 
     // header fields of the current beat
     wire [NSEGMENT_W-1:0] h_n_segment = beat[NSEGMENT_W-1:0];
@@ -169,10 +182,37 @@ module pe_load #(
     wire addr_last = addr_cnt == pkt_n_segment - 1'b1;
     wire data_last = data_cnt == pkt_n_entry - 1'b1;
 
+    // ---------------------------------------------------------- weight dense pairing
+    // this cycle: a held value pairs with v0; else v0 is the column's last
+    // value (odd M0: pad lane 0); else v0, v1 pair inside the beat, and if
+    // that leaves only v2 in the beat (and v2 is not the column's last value)
+    // v2 is held in the same cycle; else v0 is the beat's last element and is
+    // held (no write; happens only when a column starts at element 2, never)
+    wire        wd       = !IACT && !sparse_en;
+    wire [31:0] beat_ext = {8'b0, beat};
+    wire [7:0]  wd_v0    = beat_ext[elem_idx*8 +: 8];
+    wire [7:0]  wd_v1    = beat_ext[(elem_idx + 1'b1)*8 +: 8];
+    wire [7:0]  wd_v2    = beat_ext[(elem_idx + 2'd2)*8 +: 8];
+    wire        wd_col_last = wd_row == cfg_m0 - 1'b1;           // v0 is the column's last value
+    wire        wd_pair2    = !wd_hold_valid && !wd_col_last && elem_idx != 3'd2;
+    wire        wd_take3    = wd_pair2 && elem_idx == 3'd0 && ({1'b0, wd_row} + 7'd3) < {1'b0, cfg_m0};
+    wire        wd_write    = wd_hold_valid || wd_col_last || elem_idx != 3'd2;
+    wire [2:0]  wd_used     = wd_take3 ? 3'd3 : wd_pair2 ? 3'd2 : 3'd1;   // values used this cycle
+    wire [5:0]  wd_row_next = wd_row + wd_used;
+    wire        wd_col_end  = wd_row_next == cfg_m0;              // column used up this cycle
+    wire [2:0]  wd_elem_next = elem_idx + wd_used;
+    wire [23:0] wd_entry    = wd_hold_valid ? {4'b0, wd_v0, 4'b0, wd_hold}
+                            : wd_col_last   ? {12'b0, 4'b0, wd_v0}
+                            :                 {4'b0, wd_v1, 4'b0, wd_v0};
+
+    // a data SPad entry is written this cycle
+    wire data_wr = do_data && (!wd || wd_write);
+
     // the current beat is used up this cycle
     wire beat_done = hdr_ok ||
                      (do_addr && (elem_idx == APB - 1 || addr_last)) ||
-                     (do_data && (elem_idx == data_per_beat - 1 || data_last));
+                     (do_data && !wd && (elem_idx == data_per_beat - 1 || data_last)) ||
+                     (do_data && wd && (wd_col_end || wd_elem_next == 3'd3 || (wd_write && data_last)));
 
     // take the next beat when the register is empty or used up this cycle
     assign f_pop     = f_valid && (!beat_valid || beat_done);
@@ -190,19 +230,19 @@ module pe_load #(
 
     // data SPad: iact words continue from the tail (4b add wraps mod 16);
     // dense values get count = 0 (§IV-A)
-    assign data_we    = do_data;
+    assign data_we    = data_wr;
     assign data_waddr = IACT ? DATA_AW'(pkt_start_word + data_cnt[3:0]) : data_cnt[DATA_AW-1:0];
     assign data_wdata = dense_unpack ? {{(ENTRY_W-8){1'b0}}, beat[elem_idx*8 +: 8]}
                       : IACT         ? beat[elem_idx*12 +: ENTRY_W]
                       : sparse_en    ? beat[ENTRY_W-1:0]
-                      :                ENTRY_W'({4'b0, beat[19:12], 4'b0, beat[7:0]});  // dense weight: count = 0
+                      :                ENTRY_W'(wd_entry);                               // dense weight: count = 0
 
     // ---------------------------------------------------------- packet end
     // a packet completes with its header (no addresses / data), its last
     // address (no data) or its last data entry
     wire empty_pkt = hdr_ok && !(sparse_en && h_n_segment != 0) && h_n_entry == 0;
     wire end_addr  = do_addr && addr_last && pkt_n_entry == 0;
-    wire end_data  = do_data && data_last;
+    wire end_data  = data_wr && data_last;
     wire commit    = empty_pkt || end_addr || end_data;
     assign pkt_done = commit;
 
@@ -231,6 +271,7 @@ module pe_load #(
             loaded     <= 1'b0;
             tail_idx   <= 0;  tail_word <= 0;
             sw_head    <= 0;  sw_live <= 0;  sw_dense_base <= 0;  sw_full <= 0;
+            wd_hold_valid <= 1'b0;
         end else begin
             // ---------------------------------------------- beat register
             // load the next beat, or step to the next element of this beat
@@ -240,8 +281,21 @@ module pe_load #(
                 elem_idx   <= 3'd0;
             end else if (beat_done) begin
                 beat_valid <= 1'b0;
+            end else if (do_data && wd) begin
+                elem_idx <= wd_elem_next;
             end else if (do_addr || do_data) begin
                 elem_idx <= elem_idx + 1'b1;
+            end
+
+            // ---------------------------------------------- weight dense pairing state
+            if (hdr_ok) begin
+                wd_hold_valid <= 1'b0;
+                wd_row        <= 6'd0;
+            end else if (do_data && wd) begin
+                wd_hold_valid <= !wd_write || wd_take3;
+                if (wd_take3)       wd_hold <= wd_v2;
+                else if (!wd_write) wd_hold <= wd_v0;
+                wd_row        <= wd_col_end ? 6'd0 : wd_row_next;
             end
 
             if (clear) loaded <= 1'b0;
@@ -277,7 +331,7 @@ module pe_load #(
                     end
                 end
                 // data beats: one data entry per cycle
-                S_DATA: if (do_data) begin
+                S_DATA: if (data_wr) begin
                     data_cnt <= data_cnt + 1'b1;
                     if (data_last) begin
                         state  <= S_HDR;

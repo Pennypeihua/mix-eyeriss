@@ -231,7 +231,7 @@ def write_pe_top_vectors(out_dir, seed=0, cases=None, name="pe_top_conv1d"):
             img0 = c["windows"][0][0]
             m0, c0, s = len(c["W"]), len(c["x"]), len(c["W"][0][0])
             w_beats = encode_packet("weight", img0["w_addr"] or [0] * img0["w_n_segment"],
-                                    img0["w_data"], img0["w_fill"], not img0["w_sparse"])
+                                    img0["w_data"], img0["w_fill"], not img0["w_sparse"], m0=img0["m0"])
             f.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
                     + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_dcw", "c0u", "c0s", "n_segment"))
                     + f" {len(w_beats):x}\n")

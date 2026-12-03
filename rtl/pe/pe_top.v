@@ -183,7 +183,7 @@ module pe_top (
     pe_load #(.IACT(1), .FIFO_DEPTH(2)) u_iact_in (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(iact_sparse_en), .en(load_en), .clear(1'b0),
-        .drop(pc_win_done), .cfg_n_segment(cfg_n_segment), .cfg_c0u(cfg_c0u),
+        .drop(pc_win_done), .cfg_n_segment(cfg_n_segment), .cfg_c0u(cfg_c0u), .cfg_m0(6'd0),
         .in_enable(iact_in_enable), .in_ready(iact_in_ready), .in_data(iact_in_data),
         .addr_we(i_addr_we), .addr_waddr(i_addr_waddr), .addr_wdata(i_addr_wdata),
         .data_we(i_data_we), .data_waddr(i_data_waddr), .data_wdata(i_data_wdata),
@@ -196,7 +196,7 @@ module pe_top (
     pe_load #(.IACT(0), .FIFO_DEPTH(2)) u_wght_in (
         .clk(clk), .rst_n(rst_n),
         .sparse_en(wght_sparse_en), .en(load_en), .clear(1'b0),
-        .drop(1'b0), .cfg_n_segment(4'd0), .cfg_c0u(5'd0),
+        .drop(1'b0), .cfg_n_segment(4'd0), .cfg_c0u(5'd0), .cfg_m0(cfg_m0),
         .in_enable(wght_in_enable), .in_ready(wght_in_ready), .in_data(wght_in_data),
         .addr_we(w_addr_we), .addr_waddr(w_addr_waddr), .addr_wdata(w_addr_wdata),
         .data_we(w_data_we), .data_waddr(w_data_waddr), .data_wdata(w_data_wdata),

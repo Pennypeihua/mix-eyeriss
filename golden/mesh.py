@@ -138,7 +138,7 @@ def pe_work(xr, Wr, M, C0, S, iact_dense, wght_dense, signed, label, U=1):
     segment_list = row_segments(xr, U)
     segment_list += [[0] * (C0 * U)] * max(0, E - 1 + n_segment - len(segment_list))
     pkts = iact_row_packets(segment_list[:E - 1 + n_segment], n_segment, iact_dense)
-    w = encode_packet("weight", img["w_addr"] or [0] * img["w_n_segment"], img["w_data"], img["w_fill"], wght_dense)
+    w = encode_packet("weight", img["w_addr"] or [0] * img["w_n_segment"], img["w_data"], img["w_fill"], wght_dense, m0=img["m0"])
     return pkts, w, m.ref
 
 

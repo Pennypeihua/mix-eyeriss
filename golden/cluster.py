@@ -174,7 +174,7 @@ def build(L, order="window", expect_deadlock=False):
                     rows_pkts[h] = iact_row_packets(segment_list[:E - 1 + n_segment], n_segment, L["iact_dense"])
                 if i not in w_beats:
                     w_beats[i] = encode_packet("weight", img0["w_addr"] or [0] * img0["w_n_segment"],
-                                               img0["w_data"], img0["w_fill"], L["wght_dense"])
+                                               img0["w_data"], img0["w_fill"], L["wght_dense"], m0=img0["m0"])
         # iact streams: window by window, rows of a router ascending
         i_streams = [[] for _ in range(N_IACT_ROUTERS)]
         i_order = [[] for _ in range(N_IACT_ROUTERS)]

@@ -24,6 +24,7 @@ module pe_load_sw_tb;
     logic        sparse_en, en, clear, drop;
     logic [3:0]  cfg_n_segment;
     logic [4:0]  cfg_c0u;
+    logic [5:0]  cfg_m0 = 6'd0;          // weight only
     logic        in_enable, in_ready;
     logic [23:0] in_data;
     logic        addr_we, data_we;

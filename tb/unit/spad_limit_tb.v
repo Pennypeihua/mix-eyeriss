@@ -26,7 +26,7 @@ module spad_limit_tb;
 
     pe_load #(.IACT(1)) u_iact (
         .clk(clk), .rst_n(rst_n), .sparse_en(sparse_en), .en(1'b1), .clear(1'b0), .drop(drop),
-        .cfg_n_segment(cfg_n_segment), .cfg_c0u(cfg_c0u),
+        .cfg_n_segment(cfg_n_segment), .cfg_c0u(cfg_c0u), .cfg_m0(6'd0),
         .in_enable(i_enable), .in_ready(i_ready), .in_data(i_data),
         .addr_we(), .addr_waddr(), .addr_wdata(), .data_we(), .data_waddr(), .data_wdata(),
         .pkt_n_segment(), .pkt_n_entry(), .loaded(), .load_idle(), .pkt_done(),
@@ -34,13 +34,14 @@ module spad_limit_tb;
 
     // ------------------------------------------------------------ weight port
     logic        w_sparse = 1'b1;
+    logic [5:0]  w_m0 = 6'd1;            // dense weights: values per column
     logic        w_enable = 1'b0;
     wire         w_ready;
     logic [23:0] w_data = '0;
 
     pe_load #(.IACT(0)) u_wght (
         .clk(clk), .rst_n(rst_n), .sparse_en(w_sparse), .en(1'b1), .clear(1'b0), .drop(1'b0),
-        .cfg_n_segment(4'd0), .cfg_c0u(5'd0),
+        .cfg_n_segment(4'd0), .cfg_c0u(5'd0), .cfg_m0(w_m0),
         .in_enable(w_enable), .in_ready(w_ready), .in_data(w_data),
         .addr_we(), .addr_waddr(), .addr_wdata(), .data_we(), .data_waddr(), .data_wdata(),
         .pkt_n_segment(), .pkt_n_entry(), .loaded(), .load_idle(), .pkt_done(),
@@ -115,6 +116,17 @@ module spad_limit_tb;
                 send(1'b0, b);
             end
         for (k = 0; k < pkt_n_entry; k = k + 1) send(1'b0, {12'h101, 12'h101});
+        wait_idle(1'b0);
+    endtask
+
+    // dense weight: n_col columns of m0 values, 3 values per beat, each column
+    // on new beats; pkt_n_entry = n_col * ceil(m0 / 2)
+    task automatic weight_dense_packet(input integer n_col, input integer m0);
+        integer c, k;
+        w_m0 = 6'(m0);
+        send(1'b0, {12'b0, 7'(n_col * ((m0 + 1) / 2)), 5'(n_col)});
+        for (c = 0; c < n_col; c = c + 1)
+            for (k = 0; k < (m0 + 2) / 3; k = k + 1) send(1'b0, 24'h010101);
         wait_idle(1'b0);
     endtask
 
@@ -219,11 +231,11 @@ module spad_limit_tb;
         expect_flag("weight data, 97 words", u_wght.sim_limit_error, 1'b1);
         restart();
         w_sparse = 1'b0;
-        weight_packet(1, 96);
-        expect_flag("weight data, dense, 96 words", u_wght.sim_limit_error, 1'b0);
+        weight_dense_packet(16, 12);
+        expect_flag("weight data, dense, 16 columns x M0 12 = 96 entries", u_wght.sim_limit_error, 1'b0);
         restart();
-        weight_packet(1, 97);
-        expect_flag("weight data, dense, 97 words", u_wght.sim_limit_error, 1'b1);
+        weight_dense_packet(16, 13);
+        expect_flag("weight data, dense, 16 columns x M0 13 = 112 entries", u_wght.sim_limit_error, 1'b1);
         w_sparse = 1'b1;
 
         // -------------------------------------------------- psum: M0 = 32

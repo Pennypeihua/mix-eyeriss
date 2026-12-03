@@ -54,6 +54,7 @@ module pe_load_tb;
     logic                drop = 1'b0;
     logic [3:0]          cfg_n_segment = 4'd1;
     logic [4:0]          cfg_c0u = 5'd1;
+    logic [5:0]          cfg_m0 = 6'd1;          // dense weights: values per column (from the vector)
     logic [3:0]          sw_head, sw_newest, sw_tail, sw_live, sw_dense_base;
     logic [8:0]          sw_full;
 
@@ -79,7 +80,7 @@ module pe_load_tb;
     string  vec_file;
     integer fd, r, k;
     logic [7:0] tag;
-    integer c_dense, c_nbeats, c_n_segment, c_fill, c_naddr;
+    integer c_dense, c_nbeats, c_n_segment, c_fill, c_naddr, c_m0;
     integer n_cases, n_err, wd;
     logic [23:0]       q_beat [128];
     logic [ADDR_W-1:0] e_addr [16];
@@ -112,8 +113,8 @@ module pe_load_tb;
         #1 rst_n = 1;
 
         while (!$feof(fd)) begin
-            r = $fscanf(fd, " %c %h %h %h %h %h", tag, c_dense, c_nbeats, c_n_segment, c_fill, c_naddr);
-            if (r == 6 && tag == "C") begin
+            r = $fscanf(fd, " %c %h %h %h %h %h %h", tag, c_dense, c_nbeats, c_n_segment, c_fill, c_naddr, c_m0);
+            if (r == 7 && tag == "C") begin
                 for (k = 0; k < c_nbeats; k = k + 1) r = $fscanf(fd, " %h", q_beat[k]);
                 for (k = 0; k < c_naddr;  k = k + 1) r = $fscanf(fd, " %h", e_addr[k]);
                 for (k = 0; k < c_fill;   k = k + 1) r = $fscanf(fd, " %h", e_data[k]);
@@ -122,6 +123,7 @@ module pe_load_tb;
                 @(posedge clk); #1;
                 clear = 1; @(posedge clk); #1; clear = 0;
                 sparse_en = !c_dense;
+                cfg_m0    = c_dense ? c_m0 : 6'd1;
                 n_aw = 0; n_dw = 0;
 
                 send_beats();
