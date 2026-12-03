@@ -25,16 +25,18 @@
 //
 // CSC column read (iact and weight sections below, formerly csc_decode.v):
 // one request reads one column (one iact segment / one weight column) and
-// returns one data SPad word per cycle.
+// returns one data SPad entry per cycle (iact: one 12b word, weight: two
+// 12b words = two count-data pairs, §IV-B).
 //   A  request accepted; the address SPad reads address[c] and address[c+1]
-//      (the column's first word and the next column's first word, §IV-A,
+//      (the column's first entry and the next column's first entry, §IV-A,
 //      Fig. 16) on its two read ports (the second port is this project's)
 //   B  address SPad output = start / end; one data SPad read per cycle
 //   O  data SPad output = one count-data pair per lane (held while the next
 //      stage is not ready)
 //   Back-to-back columns have no bubble; an empty column costs one cycle in B.
 // The address SPads store column start addresses only; the last column ends
-// at the data SPad word count n_words (golden/csc_encode.py). Dense mode (§IV-A end):
+// at the packet's pkt_n_entry (weight) or the buffer tail sw_tail (iact)
+// (golden/csc_encode.py). Dense mode (§IV-A end):
 // the address SPads are not read and the count is fixed to 0.
 // Row of a pair = previous row + count + 1 (the column starts at row -1):
 // count = number of leading zeros before the non-zero value (§IV-A).
@@ -71,7 +73,7 @@ module pe_control (
     // ---- per-layer config (stable from win start to win_done)
     input  wire                        iact_sparse_en,         // 1: iacts in CSC format, 0: dense (§IV-A end)
     input  wire                        wght_sparse_en,         // 1: weights in CSC format, 0: dense
-    input  wire [5:0]                  cfg_m0,                 // M0: output channels (dense weights: ceil(M0 / 2) words per column)
+    input  wire [5:0]                  cfg_m0,                 // M0: output channels (dense weights: ceil(M0 / 2) entries per column)
     input  wire [4:0]                  cfg_c0u,                // iacts per segment (C0 x U); dense: also words per segment
     input  wire [4:0]                  cfg_c0s,                // iacts per window (C0 x S)
     input  wire [3:0]                  cfg_n_seg,              // segments per window, ceil(C0S / C0U)
@@ -85,7 +87,7 @@ module pe_control (
 
     // ---- weight packet header (from the weight pe_load; not config)
     input  wire [4:0]                  wpkt_n_segment,         // segments (weight columns) in the weight packet
-    input  wire [6:0]                  wpkt_n_words,           // data words in the weight packet (end of the last column)
+    input  wire [6:0]                  wpkt_n_entry,           // data SPad entries in the weight packet (end of the last column)
 
     // ---- window handshake
     input  wire                        win_enable,             // start a window
@@ -107,16 +109,16 @@ module pe_control (
     // ---- weight address SPad, 16 x 7b (read ports)
     output wire                        w_addr_re0,             // read enable, port 0 (address[p])
     output wire [3:0]                  w_addr_raddr0,          // weight column p
-    input  wire [6:0]                  w_addr_rdata0,          // first data word of column p
+    input  wire [6:0]                  w_addr_rdata0,          // first data entry of column p
     output wire                        w_addr_re1,             // read enable, port 1 (address[p+1])
     output wire [3:0]                  w_addr_raddr1,          // weight column p + 1
-    input  wire [6:0]                  w_addr_rdata1,          // first data word of column p + 1
+    input  wire [6:0]                  w_addr_rdata1,          // first data entry of column p + 1
     // ---- weight data SPad, 96 x 24b (read port)
     output wire                        w_data_re,              // read enable
-    output wire [6:0]                  w_data_raddr,           // word address
+    output wire [6:0]                  w_data_raddr,           // entry address
     input  wire [`SIMD*`PAIR_W-1:0]    w_data_rdata,           // two count-data pairs (SIMD lanes 1, 0)
 
-    // ---- stage 5 -> MAC stage (one beat per weight data word, two SIMD lanes)
+    // ---- stage 5 -> MAC stage (one beat per weight data entry, two SIMD lanes)
     output wire                        mac_enable,             // beat valid
     input  wire                        mac_ready,              // MAC stage takes the beat
     output wire [`DATA_W-1:0]          mac_iact,               // non-zero iact (same for both lanes)
@@ -304,25 +306,25 @@ module pe_control (
 
     // =========================================================================
     // Stages 3-4: weight CSC column read (one weight column per non-zero iact,
-    // two SIMD lanes per word, §IV-B). The iact value travels with the request
-    // and comes out with every weight word (w_out_iact).
+    // two SIMD lanes per entry, §IV-B). The iact value travels with the request
+    // and comes out with every weight entry (w_out_iact).
     // =========================================================================
     wire [3:0] w_req_col  = win_pos[3:0];                       // p < C0S <= 16
     wire       w_req_fire = w_req_enable && w_req_ready;
 
     // ---- outputs of this section (declared first: used before their logic)
-    wire                     w_out_enable, w_out_ready;  // weight word valid / taken by stage 5
+    wire                     w_out_enable, w_out_ready;  // weight entry valid / taken by stage 5
     wire [`SIMD*`ROW_W-1:0]  w_out_row;                  // psum address per lane
     wire [`SIMD*`DATA_W-1:0] w_out_wght;                 // weight per lane
     wire [`SIMD-1:0]         w_out_gated;                // lane is the SIMD pad pair
 
     // ---- sub-stage A, request side: is there an address[p+1] (else the
-    // column ends at the weight packet's n_words), next column, dense start word
+    // column ends at the weight packet's pkt_n_entry), next column, dense start entry
     wire       w_req_has_next = ({1'b0, w_req_col} + 1'b1) < wpkt_n_segment;
     wire [3:0] w_next_col     = w_req_col + 1'b1;
-    // dense weights: a column of M0 weights takes ceil(M0 / 2) words (SIMD = 2, §IV-B)
-    wire [6:0] w_dense_col_words = 7'((cfg_m0 + 1'b1) >> 1);
-    wire [6:0] w_req_dense_start = w_req_col * w_dense_col_words;
+    // dense weights: a column of M0 weights takes ceil(M0 / 2) entries (SIMD = 2, §IV-B)
+    wire [6:0] w_dense_col_entries = 7'((cfg_m0 + 1'b1) >> 1);
+    wire [6:0] w_req_dense_start   = w_req_col * w_dense_col_entries;
 
     // ---- sub-stage A, address SPad reads (sparse only)
     wire w_a_take;                      // sub-stage B takes A this cycle
@@ -336,7 +338,7 @@ module pe_control (
     // ---- sub-stage A registers (request kept while the address SPad reads)
     reg [`DATA_W-1:0] w_a_iact;         // iact that requested this column
     reg               w_a_has_next;     // address[p+1] exists
-    reg [6:0]         w_a_dense_start;  // dense start word
+    reg [6:0]         w_a_dense_start;  // dense start entry
 
     always @(posedge clk) begin
         if (!rst_n)
@@ -355,27 +357,27 @@ module pe_control (
 
     // ---- column range from the address SPad outputs (held until A is taken)
     wire [6:0] w_a_start = wght_sparse_en ? w_addr_rdata0 : w_a_dense_start;
-    wire [6:0] w_a_end   = wght_sparse_en ? (w_a_has_next ? w_addr_rdata1 : wpkt_n_words)
-                                          : w_a_dense_start + w_dense_col_words;
-    wire [6:0] w_a_words = !wght_sparse_en ? w_dense_col_words : w_a_end - w_a_start;
+    wire [6:0] w_a_end   = wght_sparse_en ? (w_a_has_next ? w_addr_rdata1 : wpkt_n_entry)
+                                          : w_a_dense_start + w_dense_col_entries;
+    wire [6:0] w_a_entries = !wght_sparse_en ? w_dense_col_entries : w_a_end - w_a_start;
 
-    // ---- sub-stage B: one weight data SPad read per cycle. The first word of
+    // ---- sub-stage B: one weight data SPad read per cycle. The first entry of
     // a column is read straight from A (no bubble between columns).
     reg               w_b_active;        // a column is being read
-    reg [6:0]         w_b_ptr, w_b_left; // next word, words left
-    reg               w_b_first;         // next word is the column's first
+    reg [6:0]         w_b_ptr, w_b_left; // next entry, entries left
+    reg               w_b_first;         // next entry is the column's first
     reg [`DATA_W-1:0] w_b_iact;
     reg               w_o_valid;
 
     assign w_a_take = w_a_valid && !w_b_active;
 
     wire [6:0]         w_cur_ptr     = w_b_active ? w_b_ptr   : w_a_start;
-    wire [6:0]         w_cur_left    = w_b_active ? w_b_left  : w_a_words;
+    wire [6:0]         w_cur_left    = w_b_active ? w_b_left  : w_a_entries;
     wire               w_cur_first   = w_b_active ? w_b_first : 1'b1;
     wire [`DATA_W-1:0] w_cur_iact    = w_b_active ? w_b_iact  : w_a_iact;
-    wire               w_cur_pending = w_b_active || (w_a_valid && w_a_words != 0);
+    wire               w_cur_pending = w_b_active || (w_a_valid && w_a_entries != 0);
     wire               w_cur_last    = w_cur_left == 1;
-    wire [6:0]         w_next_ptr    = w_cur_ptr + 1'b1;   // no wrap: a weight packet starts at word 0, <= 96 words
+    wire [6:0]         w_next_ptr    = w_cur_ptr + 1'b1;   // no wrap: a weight packet starts at entry 0, <= 96 entries
 
     wire w_data_rd_fire = w_cur_pending && (!w_o_valid || w_out_ready);
 
@@ -400,7 +402,7 @@ module pe_control (
     // SPad holds them while w_out_ready = 0)
     reg               w_o_first;
     reg [`DATA_W-1:0] w_o_iact;
-    reg [`ROW_W-1:0]  w_prev_row;       // row of lane 1 of the previous word of this column
+    reg [`ROW_W-1:0]  w_prev_row;       // row of lane 1 of the previous entry of this column
 
     wire w_out_fire = w_o_valid && w_out_ready;
 
@@ -447,7 +449,7 @@ module pe_control (
 
     // =========================================================================
     // Stage 5 register: closes stage 5 (the psum addresses above are formed
-    // while the weight word leaves the SPad) and feeds the MAC stage.
+    // while the weight entry leaves the SPad) and feeds the MAC stage.
     // =========================================================================
     reg [`DATA_W-1:0]         s5_iact;
     reg [`SIMD*`ROW_W-1:0]    s5_row;

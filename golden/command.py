@@ -150,7 +150,7 @@ def weight_packets(beats, sparse):
     k, n, pos = KINDS["weight"], 0, 0
     while pos < len(beats):
         hdr = beats[pos]
-        n_segment, fill = hdr & ((1 << k["nseg_w"]) - 1), (hdr >> k["nseg_w"]) & ((1 << k["fill_w"]) - 1)
+        n_segment, fill = hdr & ((1 << k["nseg_w"]) - 1), (hdr >> k["nseg_w"]) & ((1 << k["nentry_w"]) - 1)
         pos += 1 + (-(-n_segment // k["apb"]) if sparse else 0) + fill
         n += 1
     _need(pos == len(beats), "weight beats end inside a packet")

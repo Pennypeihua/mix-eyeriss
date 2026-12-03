@@ -2,9 +2,9 @@
 `timescale 1ns / 1ps
 
 // -----------------------------------------------------------------------------
-// spad_weight_addr : 16 × 7b, weight address vector: the start data word of
+// spad_weight_addr : 16 × 7b, weight address vector: the first data entry of
 // each weight column (CSC, §IV-A, Fig. 16). The last column ends at the weight
-// packet's n_words (golden/csc_encode.py).
+// packet's pkt_n_entry (golden/csc_encode.py).
 // Size: Eyeriss v2 Fig. 17 / Table IV. 2R1W, behaviour: see spad_2r1w.v.
 // -----------------------------------------------------------------------------
 

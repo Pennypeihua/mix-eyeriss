@@ -18,7 +18,7 @@
 //
 // Inputs (pe_load, golden/pe_load.py): iact in / weight in, 24b enable/ready
 // (Eyeriss v2 Table II), 2-entry FIFO each, one load packet = header
-// {pkt_n_segment, n_words} + address beats + data beats. pkt_n_segment / n_words come from
+// {pkt_n_segment, pkt_n_entry} + address beats + data beats. pkt_n_segment / pkt_n_entry come from
 // the header, not from config.
 // Window sliding (Eyeriss v2 §IV-A, 2026-10-14): the iact SPads are a
 // sliding-window buffer (pe_load, sw_*): a new segment overwrites a segment
@@ -59,7 +59,7 @@ module pe_top (
     input  wire [4:0]                  cfg_c0u,                // C0 x U: iacts per segment; dense: also words per segment
     input  wire [4:0]                  cfg_c0s,                // C0 x S: iacts per window
     input  wire [3:0]                  cfg_n_seg,              // segments per window, ceil(S/U)
-    input  wire [5:0]                  cfg_m0,                 // M0: output channels = psums (1 .. 32); dense weights: ceil(M0/2) words per column
+    input  wire [5:0]                  cfg_m0,                 // M0: output channels = psums (1 .. 32); dense weights: ceil(M0/2) entries per column
     input  wire [1:0]                  cfg_mode,               // `MODE_*, only INT8 implemented
     input  wire                        iact_signed,            // iacts signed (weights always signed)
 
@@ -137,7 +137,7 @@ module pe_top (
 
     wire pc_win_ready, pc_win_done, ps_busy, ps_out_done;
     wire w_loaded, w_load_idle, i_pkt_done, w_pkt_done;  // w_load_idle: read by the cluster / mesh TB stats
-    reg  i_fresh;                       // iact packet committed since the last window start
+    reg  i_fresh;                                        // iact packet committed since the last window start
     wire [3:0] sw_head, sw_newest, sw_tail, sw_live, sw_dense_base;
     wire [8:0] sw_full;
     wire win_fire = win_enable && win_ready;
@@ -176,7 +176,7 @@ module pe_top (
     // ---------------------------------------------------------- input ports
     // weight packet header, used by pe_control's weight CSC column read
     wire [4:0] w_pkt_n_segment;
-    wire [6:0] w_n_words;
+    wire [6:0] w_pkt_n_entry;
 
     // iact in: sliding-window buffer; the oldest segment is dropped when a
     // window's computation is done
@@ -187,8 +187,8 @@ module pe_top (
         .in_enable(iact_in_enable), .in_ready(iact_in_ready), .in_data(iact_in_data),
         .addr_we(i_addr_we), .addr_waddr(i_addr_waddr), .addr_wdata(i_addr_wdata),
         .data_we(i_data_we), .data_waddr(i_data_waddr), .data_wdata(i_data_wdata),
-        // iact: pkt_n_segment / n_words not used (sw_* state instead)
-        .pkt_n_segment(), .n_words(), .loaded(), .load_idle(), .pkt_done(i_pkt_done),
+        // iact: pkt_n_segment / pkt_n_entry not used (sw_* state instead)
+        .pkt_n_segment(), .pkt_n_entry(), .loaded(), .load_idle(), .pkt_done(i_pkt_done),
         .sw_head(sw_head), .sw_newest(sw_newest), .sw_tail(sw_tail),
         .sw_live(sw_live), .sw_dense_base(sw_dense_base), .sw_full(sw_full));
 
@@ -200,7 +200,7 @@ module pe_top (
         .in_enable(wght_in_enable), .in_ready(wght_in_ready), .in_data(wght_in_data),
         .addr_we(w_addr_we), .addr_waddr(w_addr_waddr), .addr_wdata(w_addr_wdata),
         .data_we(w_data_we), .data_waddr(w_data_waddr), .data_wdata(w_data_wdata),
-        .pkt_n_segment(w_pkt_n_segment), .n_words(w_n_words),
+        .pkt_n_segment(w_pkt_n_segment), .pkt_n_entry(w_pkt_n_entry),
         .loaded(w_loaded), .load_idle(w_load_idle), .pkt_done(w_pkt_done),
         .sw_head(), .sw_newest(), .sw_tail(), .sw_live(), .sw_dense_base(), .sw_full());   // weights: no sliding window
 
@@ -238,7 +238,7 @@ module pe_top (
         .clk(clk), .rst_n(rst_n),
         .iact_sparse_en(iact_sparse_en),
         .sw_head(sw_head), .sw_newest(sw_newest), .sw_tail(sw_tail), .sw_full(sw_full), .sw_dense_base(sw_dense_base),
-        .wght_sparse_en(wght_sparse_en), .wpkt_n_segment(w_pkt_n_segment), .wpkt_n_words(w_n_words),
+        .wght_sparse_en(wght_sparse_en), .wpkt_n_segment(w_pkt_n_segment), .wpkt_n_entry(w_pkt_n_entry),
         .cfg_c0u(cfg_c0u), .cfg_c0s(cfg_c0s), .cfg_n_seg(cfg_n_seg), .cfg_m0(cfg_m0),
         .win_enable(win_fire), .win_ready(pc_win_ready), .win_done(pc_win_done),
         .i_addr_re0(i_addr_re0), .i_addr_raddr0(i_addr_raddr0), .i_addr_rdata0(i_addr_rdata0),

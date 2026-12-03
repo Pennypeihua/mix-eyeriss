@@ -9,8 +9,8 @@
 // (Fig. 18b) = sync_fifo, depth FIFO_DEPTH.
 //
 // Packet (this project's format, golden/pe_load.py; to be revisited):
-//   header  : iact [3:0] pkt_n_segment, [8:4] n_words, [9] reset ;
-//             weight [4:0] pkt_n_segment, [11:5] n_words
+//   header  : iact [3:0] pkt_n_segment, [8:4] pkt_n_entry, [9] reset ;
+//             weight [4:0] pkt_n_segment, [11:5] pkt_n_entry
 //   address : sparse only; iact 6 × 4b, weight 3 × 7b per beat, low first;
 //             iact addresses are relative to the packet
 //   data    : iact sparse 2 × 12b, iact dense 3 × 8b (written as {4'b0, v}),
@@ -53,7 +53,7 @@
 //   iact addr   9 : segments in the buffer after the packet
 //   iact data  16 : words in the buffer after the packet
 //   weight addr 16 : columns of a sparse packet
-//   weight data 96 : words of a packet
+//   weight data 96 : entries of a packet
 // Compile with -DSPAD_LIMIT_TEST to keep running and read the flag.
 //
 // IACT = 0 -- weight: a new header is taken whenever en; `loaded` drops until
@@ -67,12 +67,12 @@ module pe_load #(
     parameter FIFO_DEPTH = 2,               // input FIFO entries
     // derived from IACT
     parameter NSEGMENT_W = IACT ? 4  : 5,   // header pkt_n_segment width
-    parameter NWORDS_W   = IACT ? 5  : 7,   // header n_words width (max 16 / 96)
+    parameter NENTRY_W   = IACT ? 5  : 7,   // header pkt_n_entry width (max 16 / 96)
     parameter ADDR_W     = IACT ? 4  : 7,   // address SPad entry width
     parameter ADDR_AW    = 4,               // address SPad address width (9 / 16 entries)
     parameter APB        = IACT ? 6  : 3,   // addresses per beat
-    parameter WORD_W     = IACT ? 12 : 24,  // data SPad word width
-    parameter DATA_AW    = IACT ? 4  : 7    // data SPad address width (16 / 96 words)
+    parameter ENTRY_W    = IACT ? 12 : 24,  // data SPad entry width (iact: 1 word, weight: 2 words)
+    parameter DATA_AW    = IACT ? 4  : 7    // data SPad address width (16 / 96 entries)
 ) (
     input  wire                 clk,                    // PE clock
     input  wire                 rst_n,                  // synchronous reset, active low
@@ -93,15 +93,15 @@ module pe_load #(
     // ---- address SPad write port
     output wire                 addr_we,                // write enable
     output wire [ADDR_AW-1:0]   addr_waddr,             // iact: address index, weight: column
-    output wire [ADDR_W-1:0]    addr_wdata,             // start data word of the column
+    output wire [ADDR_W-1:0]    addr_wdata,             // first data SPad entry of the segment
     // ---- data SPad write port
     output wire                 data_we,                // write enable
-    output wire [DATA_AW-1:0]   data_waddr,             // word address
-    output wire [WORD_W-1:0]    data_wdata,             // count-data pair(s)
+    output wire [DATA_AW-1:0]   data_waddr,             // entry address
+    output wire [ENTRY_W-1:0]    data_wdata,            // count-data pair(s)
 
     // ---- last packet header (weight: used by pe_control's CSC column read)
-    output reg  [NSEGMENT_W-1:0] pkt_n_segment,          // segments in the packet (weight: one per column, §IV-A)
-    output reg  [NWORDS_W-1:0]  n_words,                // data words in the packet
+    output reg  [NSEGMENT_W-1:0] pkt_n_segment,         // segments in the packet (weight: one per column, §IV-A)
+    output reg  [NENTRY_W-1:0]  pkt_n_entry,            // data SPad entries in the packet
     output reg                  loaded,                 // the last packet is complete
     output wire                 load_idle,              // no packet in progress, FIFO empty
     output wire                 pkt_done,               // pulse: a packet has just been committed
@@ -139,7 +139,7 @@ module pe_load #(
     reg [23:0]           beat;                      // the beat being unpacked
     reg [2:0]            elem_idx;                  // element index inside beat
     reg [NSEGMENT_W-1:0] addr_cnt;                  // addresses written in this packet
-    reg [NWORDS_W-1:0]   data_cnt;                  // data words written in this packet
+    reg [NENTRY_W-1:0]   data_cnt;                  // data entries written in this packet
 
     // iact sliding-window buffer registers
     reg [3:0]        tail_idx, tail_word;           // tail (committed packets)
@@ -148,26 +148,26 @@ module pe_load #(
     reg [ADDR_W-1:0] last_addr_rel;                 // relative start of the last segment
 
     // elements per data beat: iact sparse 2 x 12b, iact dense 3 x 8b, weight 1 x 24b
-    wire dense_unpack = IACT && !sparse_en;  // 3 × 8b per beat
+    wire dense_unpack        = IACT && !sparse_en; // 3 × 8b per beat
     wire [2:0] data_per_beat = IACT ? (sparse_en ? 3'd2 : 3'd3) : 3'd1;
 
     // header fields of the current beat
     wire [NSEGMENT_W-1:0] h_n_segment = beat[NSEGMENT_W-1:0];
-    wire [NWORDS_W-1:0]   h_n_words   = beat[NSEGMENT_W +: NWORDS_W];
-    wire                  h_reset     = IACT && beat[NSEGMENT_W + NWORDS_W];
+    wire [NENTRY_W-1:0]   h_n_entry   = beat[NSEGMENT_W +: NENTRY_W];
+    wire                  h_reset     = IACT && beat[NSEGMENT_W + NENTRY_W];
 
     // iact: never hold more segments than one window
     wire [4:0] live_after  = (h_reset ? 5'd0 : {1'b0, sw_live}) + h_n_segment;
     wire       sw_has_room = !IACT || live_after <= cfg_n_seg;
 
     // one header / address / data element is handled this cycle
-    wire hdr_ok   = state == S_HDR && beat_valid && en && sw_has_room;
-    wire do_addr  = state == S_ADDR && beat_valid && en;
-    wire do_data  = state == S_DATA && beat_valid && en;
+    wire hdr_ok  = state == S_HDR && beat_valid && en && sw_has_room;
+    wire do_addr = state == S_ADDR && beat_valid && en;
+    wire do_data = state == S_DATA && beat_valid && en;
 
-    // last address / last data word of the packet
+    // last address / last data entry of the packet
     wire addr_last = addr_cnt == pkt_n_segment - 1'b1;
-    wire data_last = data_cnt == n_words - 1'b1;
+    wire data_last = data_cnt == pkt_n_entry - 1'b1;
 
     // the current beat is used up this cycle
     wire beat_done = hdr_ok ||
@@ -192,16 +192,16 @@ module pe_load #(
     // dense values get count = 0 (§IV-A)
     assign data_we    = do_data;
     assign data_waddr = IACT ? DATA_AW'(pkt_start_word + data_cnt[3:0]) : data_cnt[DATA_AW-1:0];
-    assign data_wdata = dense_unpack ? {{(WORD_W-8){1'b0}}, beat[elem_idx*8 +: 8]}
-                      : IACT         ? beat[elem_idx*12 +: WORD_W]
-                      : sparse_en    ? beat[WORD_W-1:0]
-                      :                WORD_W'({4'b0, beat[19:12], 4'b0, beat[7:0]});  // dense weight: count = 0
+    assign data_wdata = dense_unpack ? {{(ENTRY_W-8){1'b0}}, beat[elem_idx*8 +: 8]}
+                      : IACT         ? beat[elem_idx*12 +: ENTRY_W]
+                      : sparse_en    ? beat[ENTRY_W-1:0]
+                      :                ENTRY_W'({4'b0, beat[19:12], 4'b0, beat[7:0]});  // dense weight: count = 0
 
     // ---------------------------------------------------------- packet end
     // a packet completes with its header (no addresses / data), its last
-    // address (no data) or its last data word
-    wire empty_pkt = hdr_ok && !(sparse_en && h_n_segment != 0) && h_n_words == 0;
-    wire end_addr  = do_addr && addr_last && n_words == 0;
+    // address (no data) or its last data entry
+    wire empty_pkt = hdr_ok && !(sparse_en && h_n_segment != 0) && h_n_entry == 0;
+    wire end_addr  = do_addr && addr_last && pkt_n_entry == 0;
     wire end_data  = do_data && data_last;
     wire commit    = empty_pkt || end_addr || end_data;
     assign pkt_done = commit;
@@ -210,7 +210,7 @@ module pe_load #(
     wire [3:0]            commit_start_idx  = empty_pkt ? (h_reset ? 4'd0 : tail_idx) : pkt_start_idx;
     wire [3:0]            commit_start_word = empty_pkt ? (h_reset ? 4'd0 : tail_word) : pkt_start_word;
     wire [NSEGMENT_W-1:0] commit_n_segment  = empty_pkt ? h_n_segment : pkt_n_segment;
-    wire [NWORDS_W-1:0]   commit_n_words    = empty_pkt ? h_n_words : n_words;
+    wire [NENTRY_W-1:0]   commit_n_entry    = empty_pkt ? h_n_entry : pkt_n_entry;
 
     // new tail address index and that of the packet's last segment (mod 9); the
     // last segment is full when it holds 16 words
@@ -218,7 +218,7 @@ module pe_load #(
     wire [3:0] new_tail_idx  = tail_idx_sum >= ADDR_DEPTH ? 4'(tail_idx_sum - ADDR_DEPTH) : tail_idx_sum[3:0];
     wire [4:0] last_sum      = tail_idx_sum - 1'b1;
     wire [3:0] last_idx      = last_sum >= ADDR_DEPTH ? 4'(last_sum - ADDR_DEPTH) : last_sum[3:0];
-    wire       last_seg_full = sparse_en && commit_n_segment != 0 && (commit_n_words - last_addr_rel) == 5'd16;
+    wire       last_seg_full = sparse_en && commit_n_segment != 0 && (commit_n_entry - last_addr_rel) == 5'd16;
 
     // newest segment = address index before the tail; it ends at the tail word
     assign sw_newest = (tail_idx == 0) ? 4'd8 : tail_idx - 1'b1;
@@ -248,10 +248,10 @@ module pe_load #(
 
             // ---------------------------------------------- packet state
             case (state)
-                // header: keep pkt_n_segment / n_words, start at the tail (reset: at 0)
+                // header: keep pkt_n_segment / pkt_n_entry, start at the tail (reset: at 0)
                 S_HDR: if (hdr_ok) begin
                     pkt_n_segment  <= h_n_segment;
-                    n_words        <= h_n_words;
+                    pkt_n_entry        <= h_n_entry;
                     addr_cnt       <= 0;
                     data_cnt       <= 0;
                     loaded         <= 1'b0;
@@ -260,7 +260,7 @@ module pe_load #(
                     addr_wr_idx    <= h_reset ? 4'd0 : tail_idx;
                     last_addr_rel  <= 0;
                     if (sparse_en && h_n_segment != 0) state <= S_ADDR;
-                    else if (h_n_words != 0)       state <= S_DATA;
+                    else if (h_n_entry != 0)       state <= S_DATA;
                     else                           loaded <= 1'b1;
                 end
                 // address beats: one address per cycle, next address index (mod 9)
@@ -269,14 +269,14 @@ module pe_load #(
                     addr_wr_idx   <= (addr_wr_idx == ADDR_DEPTH - 1) ? 4'd0 : addr_wr_idx + 1'b1;
                     last_addr_rel <= addr_rel;
                     if (addr_last) begin
-                        if (n_words != 0) state <= S_DATA;
+                        if (pkt_n_entry != 0) state <= S_DATA;
                         else begin
                             state  <= S_HDR;
                             loaded <= 1'b1;
                         end
                     end
                 end
-                // data beats: one data word per cycle
+                // data beats: one data entry per cycle
                 S_DATA: if (do_data) begin
                     data_cnt <= data_cnt + 1'b1;
                     if (data_last) begin
@@ -303,7 +303,7 @@ module pe_load #(
                     sw_full[addr_wr_idx] <= 1'b0;
                 if (commit) begin
                     tail_idx <= new_tail_idx;
-                    tail_word <= commit_start_word + commit_n_words[3:0];
+                    tail_word <= commit_start_word + commit_n_entry[3:0];
                     sw_live   <= (hdr_ok && h_reset ? 4'd0 : sw_live) + commit_n_segment - (drop ? 1'b1 : 1'b0);
                     if (last_seg_full) sw_full[last_idx] <= 1'b1;
                 end
@@ -320,7 +320,7 @@ module pe_load #(
     wire [4:0] sim_drop_len = sparse_en ? sim_len[sw_head] : cfg_c0u;
     integer    sim_before, sim_next;
 
-    // weight: columns / words of one packet; iact: segments / words in the
+    // weight: columns / entries of one packet; iact: segments / words in the
     // buffer after the packet (minus a segment dropped in the same cycle)
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -329,20 +329,20 @@ module pe_load #(
         end else if (!IACT) begin
             if (hdr_ok && sparse_en && h_n_segment > 16)
                 sim_limit(1'b1, $sformatf("weight addr SPad: %0d columns > 16", h_n_segment));
-            if (hdr_ok && h_n_words > 96)
-                sim_limit(1'b1, $sformatf("weight data SPad: %0d words > 96", h_n_words));
+            if (hdr_ok && h_n_entry > 96)
+                sim_limit(1'b1, $sformatf("weight data SPad: %0d entries > 96", h_n_entry));
         end else begin
             sim_before = (hdr_ok && h_reset) ? 0 : sim_total - (drop ? sim_drop_len : 0);
             if (hdr_ok && live_after > ADDR_DEPTH)
                 sim_limit(1'b1, $sformatf("iact addr SPad: %0d segments > %0d", live_after, ADDR_DEPTH));
-            if (hdr_ok && sim_before + h_n_words > 16)
+            if (hdr_ok && sim_before + h_n_entry > 16)
                 sim_limit(1'b1, $sformatf("iact data SPad: %0d words in the buffer + %0d in this packet > 16",
-                                          sim_before, h_n_words));
+                                          sim_before, h_n_entry));
             if (do_addr && addr_cnt != 0)
                 sim_len[(addr_wr_idx == 0) ? ADDR_DEPTH - 1 : addr_wr_idx - 1] <= addr_rel - last_addr_rel;
             if (commit && sparse_en && commit_n_segment != 0)
-                sim_len[last_idx] <= commit_n_words - last_addr_rel;
-            sim_next = sim_before + (commit ? commit_n_words : 0);
+                sim_len[last_idx] <= commit_n_entry - last_addr_rel;
+            sim_next = sim_before + (commit ? commit_n_entry : 0);
             sim_total <= sim_next;
         end
     end

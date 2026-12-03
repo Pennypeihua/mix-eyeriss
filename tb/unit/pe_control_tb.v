@@ -35,7 +35,7 @@ module pe_control_tb;
     logic [3:0] sw_head, sw_newest, sw_tail, sw_dense_base;
     logic [8:0] sw_full;
     logic [4:0] wpkt_n_segment;
-    logic [6:0] wpkt_n_words;
+    logic [6:0] wpkt_n_entry;
     logic [5:0] cfg_m0;
     logic [4:0] cfg_c0u, cfg_c0s;
     logic [3:0] cfg_n_seg;
@@ -222,7 +222,7 @@ module pe_control_tb;
         {ia_we, id_we, wa_we, wd_we} = 0;
         win_enable = 0; mac_ready = 1;
         {iact_sparse_en, wght_sparse_en} = 2'b11;
-        {sw_head, sw_newest, sw_tail, sw_dense_base, sw_full, wpkt_n_segment, wpkt_n_words,
+        {sw_head, sw_newest, sw_tail, sw_dense_base, sw_full, wpkt_n_segment, wpkt_n_entry,
          cfg_m0, cfg_c0u, cfg_c0s, cfg_n_seg} = 0;
 
         if (!$value$plusargs("vec=%s", vec_file))
@@ -252,7 +252,7 @@ module pe_control_tb;
                     $display("ERROR case %0d: dense i_dcw %0d != c0u %0d", n_cases, c_idcw, c_c0u);
                     n_err = n_err + 1;
                 end
-                wght_sparse_en = c_wsp; wpkt_n_segment = c_wnc; wpkt_n_words = c_wfill;
+                wght_sparse_en = c_wsp; wpkt_n_segment = c_wnc; wpkt_n_entry = c_wfill;
                 cfg_m0 = c_m0;
                 // dense weights: words per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
                 if (!c_wsp && c_wdcw != (c_m0 + 1) / 2) begin

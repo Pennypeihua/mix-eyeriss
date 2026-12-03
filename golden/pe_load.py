@@ -10,20 +10,22 @@
 # Packet format (this project's choice, 2026-10-14; the paper does not say how
 # the address vector reaches the PE; to be revisited):
 #   beat 0      header
-#                 iact  : [3:0] n_segment, [8:4] n_words, [9] reset (new row: empty
+#                 iact  : [3:0] n_segment, [8:4] n_entry, [9] reset (new row: empty
 #                         the iact sliding-window buffer first)
-#                 weight: [4:0] n_segment, [11:5] n_words  (n_words is `fill` below)
+#                 weight: [4:0] n_segment, [11:5] n_entry  (n_entry is `fill` below)
+#               n_entry counts data SPad entries: iact 12b (one word), weight
+#               24b (two 12b words, §IV-B)
 #   address     sparse only; iact 6 × 4b per beat, weight 3 × 7b per beat,
 #               element 0 in the low bits
 #   data        iact sparse : 2 × 12b pairs per beat (pair 0 in [11:0])
 #               iact dense  : 3 × 8b values per beat (paper), PE writes
 #                             {4'b0, value} (count fixed to 0, §IV-A)
-#               weight      : one 24b SPad word per beat (sparse and dense);
+#               weight      : one 24b SPad entry per beat (sparse and dense);
 #                             dense: the PE clears both count fields (count
 #                             fixed to 0, §IV-A), whatever the beat carries.
 #                             No 3 × 8b weight beat: §III-C gives that only
 #                             for iacts (decided 2026-10-27)
-# n_segment / n_words (fill) from the header replace the per-window config of the CSC
+# n_segment / n_entry (fill) from the header replace the per-window config of the CSC
 # column reads in pe_control.
 # Unused fields in the last address / data beat are 0.
 # iact addresses in a packet are relative to the packet (first segment = 0).
@@ -54,8 +56,8 @@ from pathlib import Path
 
 KINDS = {
     #          n_segment field, fill field, addr bits, addrs/beat
-    "iact":   dict(nseg_w=4, fill_w=5, addr_w=4, apb=6),
-    "weight": dict(nseg_w=5, fill_w=7, addr_w=7, apb=3),
+    "iact":   dict(nseg_w=4, nentry_w=5, addr_w=4, apb=6),
+    "weight": dict(nseg_w=5, nentry_w=7, addr_w=7, apb=3),
 }
 
 
@@ -71,9 +73,9 @@ def encode_packet(kind, starts, words, fill, dense, reset=False):
     """SPad image (csc_encode.*_spad_image or dense) -> list of 24b beats."""
     k = KINDS[kind]
     n_segment = len(starts)
-    assert n_segment < 1 << k["nseg_w"] and fill < 1 << k["fill_w"] and fill == len(words)
+    assert n_segment < 1 << k["nseg_w"] and fill < 1 << k["nentry_w"] and fill == len(words)
     assert not reset or kind == "iact"
-    beats = [n_segment | (fill << k["nseg_w"]) | (int(reset) << (k["nseg_w"] + k["fill_w"]))]
+    beats = [n_segment | (fill << k["nseg_w"]) | (int(reset) << (k["nseg_w"] + k["nentry_w"]))]
     if not dense:
         for i in range(0, n_segment, k["apb"]):
             beats.append(_pack(starts[i:i + k["apb"]], k["addr_w"]))
@@ -93,9 +95,9 @@ def encode_packet(kind, starts, words, fill, dense, reset=False):
 def decode_packet(kind, beats, dense):
     """What the PE writes: (n_segment, fill, addr SPad words, data SPad words)."""
     k = KINDS[kind]
-    hdr = beats[0] & ((1 << (k["nseg_w"] + k["fill_w"])) - 1)     # reset bit ignored here
+    hdr = beats[0] & ((1 << (k["nseg_w"] + k["nentry_w"])) - 1)     # reset bit ignored here
     n_segment = hdr & ((1 << k["nseg_w"]) - 1)
-    fill = (hdr >> k["nseg_w"]) & ((1 << k["fill_w"]) - 1)
+    fill = (hdr >> k["nseg_w"]) & ((1 << k["nentry_w"]) - 1)
     pos = 1
     addrs = []
     if not dense:

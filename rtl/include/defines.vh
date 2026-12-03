@@ -25,7 +25,7 @@
 `define PAIR_W      (`COUNT_W + `DATA_W)
 
 // SETTLED -- SIMD width of the baseline PE (Eyeriss v2 §IV-B: 2 MACs,
-// 24b weight word). Wider SIMD for INT4 / INT2 is Q6 / Q8.
+// 24b weight data SPad entry). Wider SIMD for INT4 / INT2 is Q6 / Q8.
 `define SIMD        2
 
 // SETTLED (2026-10-13) -- psum word = 20b, Eyeriss v2 Fig. 17 (32 × 20b).

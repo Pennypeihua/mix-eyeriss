@@ -19,10 +19,10 @@
 module pe_load_tb;
 
 `ifdef WEIGHT
-    localparam IACT = 0, NSEGMENT_W = 5, FILL_W = 7, ADDR_W = 7, ADDR_AW = 4, WORD_W = 24, DATA_AW = 7;
+    localparam IACT = 0, NSEGMENT_W = 5, FILL_W = 7, ADDR_W = 7, ADDR_AW = 4, ENTRY_W = 24, DATA_AW = 7;
     localparam string KIND = "weight";
 `else
-    localparam IACT = 1, NSEGMENT_W = 4, FILL_W = 5, ADDR_W = 4, ADDR_AW = 4, WORD_W = 12, DATA_AW = 4;
+    localparam IACT = 1, NSEGMENT_W = 4, FILL_W = 5, ADDR_W = 4, ADDR_AW = 4, ENTRY_W = 12, DATA_AW = 4;
     localparam string KIND = "iact";
 `endif
 
@@ -47,9 +47,9 @@ module pe_load_tb;
     logic [ADDR_AW-1:0]  addr_waddr;
     logic [ADDR_W-1:0]   addr_wdata;
     logic [DATA_AW-1:0]  data_waddr;
-    logic [WORD_W-1:0]   data_wdata;
+    logic [ENTRY_W-1:0]   data_wdata;
     logic [NSEGMENT_W-1:0]     pkt_n_segment;
-    logic [FILL_W-1:0]   n_words;
+    logic [FILL_W-1:0]   pkt_n_entry;
     logic                loaded, load_idle, pkt_done;
     logic                drop = 1'b0;
     logic [3:0]          cfg_n_seg = 4'd1;
@@ -61,7 +61,7 @@ module pe_load_tb;
 
     // SPad models
     logic [ADDR_W-1:0] m_addr [16];
-    logic [WORD_W-1:0] m_data [96];
+    logic [ENTRY_W-1:0] m_data [96];
     integer n_aw, n_dw;
     always @(posedge clk) begin
         if (addr_we) begin m_addr[addr_waddr] <= addr_wdata; n_aw <= n_aw + 1; end
@@ -83,7 +83,7 @@ module pe_load_tb;
     integer n_cases, n_err, wd;
     logic [23:0]       q_beat [128];
     logic [ADDR_W-1:0] e_addr [16];
-    logic [WORD_W-1:0] e_data [96];
+    logic [ENTRY_W-1:0] e_data [96];
 
     task automatic send_beats();
         integer j;
@@ -132,10 +132,10 @@ module pe_load_tb;
                     n_err = n_err + 1;
                     $display("  case %0d: TIMEOUT, loaded never rose", n_cases);
                 end else begin
-                    if (pkt_n_segment !== c_n_segment[NSEGMENT_W-1:0] || n_words !== c_fill[FILL_W-1:0]) begin
+                    if (pkt_n_segment !== c_n_segment[NSEGMENT_W-1:0] || pkt_n_entry !== c_fill[FILL_W-1:0]) begin
                         n_err = n_err + 1;
-                        $display("  case %0d: pkt_n_segment/n_words got %0d/%0d exp %0d/%0d",
-                                 n_cases, pkt_n_segment, n_words, c_n_segment, c_fill);
+                        $display("  case %0d: pkt_n_segment/pkt_n_entry got %0d/%0d exp %0d/%0d",
+                                 n_cases, pkt_n_segment, pkt_n_entry, c_n_segment, c_fill);
                     end
                     if (n_aw != c_naddr || n_dw != c_fill) begin
                         n_err = n_err + 1;
