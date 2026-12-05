@@ -12,14 +12,14 @@
 //   weight: not stored (§II). 3 wires from off-chip to the weight routers (§III-C-2).
 //           WGT_REQ = 1 (Step 6 controller, B45): the wires only pass while
 //           weight_req is high (the controller asks off-chip for one pass at a
-//           time), like the iact / bias inputs that only take words during a
+//           time), like the iact / bias inputs that only take beats during a
 //           write run (B19). WGT_REQ = 0: always open.
-//           Simulation only: sim_wgt_overrun flags off-chip weight words
+//           Simulation only: sim_wgt_overrun flags off-chip weight beats
 //           offered while weight_req is low (the DMA sent more than asked).
 //
 // All buses are flat, bank i at [i*W +: W]. cfg_* are static ports for now (the
 // 2134-bit layer command of §II is not published). See glb_bank.v.
-// One cfg word = {repeat, stride, len, base}.
+// One cfg = {repeat, stride, len, base}.
 //
 // Reference: golden/glb.py
 // -----------------------------------------------------------------------------

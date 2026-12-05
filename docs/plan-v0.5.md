@@ -82,7 +82,7 @@ L version (LUT-only) 與 D version (DSP48 mixed) 是 **evaluation methodology**�
 | iact addr | 9 × 4b | Register | 4.5 B | CSC address vector |
 | iact data | 16 × 12b | Register | 24 B | iact data (8b) + count (4b) |
 | weight addr | 16 × 7b | Register | 14 B | CSC address vector |
-| weight data | 96 × 24b | SRAM | 288 B | 2 weights/word × SIMD-2 |
+| weight data | 96 × 24b | SRAM | 288 B | 2 weights/entry × SIMD-2 |
 | psum | 32 × 20b | Register | 80 B | Partial sum (20b fixed) |
 
 > Max iact window = 16, max weight matrix = 96 × (24b/12b) = 192, max M0 = 32.

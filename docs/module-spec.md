@@ -93,7 +93,7 @@
 | `spad_iact_addr.v` 🟢 | 9 × 4b | Register | CSC 的 address vector（指出每個 column 的起點） | iact local NoC | `pe_control` |
 | `spad_iact_data.v` 🟢 | 16 × 12b | Register | CSC 的 data(8b) + count(4b) | iact local NoC | `pe_control` → `precision_packer` |
 | `spad_weight_addr.v` 🟢 | 16 × 7b | Register | weight 的 CSC address vector | weight router（**不經 GLB**）| `pe_control` |
-| `spad_weight_data.v` 🟢 | 96 × 24b | **SRAM** | weight data + count；24b = 2 weights/word × SIMD-2 | weight router | `pe_control` → `precision_packer` |
+| `spad_weight_data.v` 🟢 | 96 × 24b | **SRAM** | weight data + count；24b = 2 weights/entry × SIMD-2 | weight router | `pe_control` → `precision_packer` |
 | `spad_psum.v` 🟢 | 32 × 20b (v2) | Register | partial sum 累加暫存（每個 window 從 0 開始） | `pe_psum` 寫回（值由 `mac_top` 算） | `pe_psum` 讀；輸出時加上下面 PE 傳來的 psum 再送出 |
 
 > 🟡 本專題改動：iact/weight data spad 寬度升到 16b 以容 FP16 + packed INT4/INT2。`spad_psum` 維持 20b（2026-10-13 定：INT 20b、FP16 16b 都放得下）。
@@ -104,7 +104,7 @@
 |---|---|
 | 功能 | 讀 addr vector + data vector，還原出「這個 column 有哪幾個非零、各自的 row index 與值」，並做 zero-skip（跳過全零）。含「整行全零時 address 重複上一個值」的 corner case |
 | 上游 | 四個 CSC spad（iact addr/data、weight addr/data） |
-| 下游 | `pe_control`（告知有幾筆有效資料）、`precision_packer`（送 raw data word） |
+| 下游 | `pe_control`（告知有幾筆有效資料）、`precision_packer`（送 raw data SPad entry） |
 | Eyeriss v2 對應 | Fig. 16 給了 data / count / address 三個 vector 的完整範例，可直接當第一個 unit test 的期望值 |
 | 第一版策略 | **INT8-only**，完全避開 Q5 |
 
@@ -112,7 +112,7 @@
 | | |
 |---|---|
 | 功能 | spad entry ↔ MAC operand 之間的 bit slicing：INT8 一個 entry 拆 2 個、INT4 拆 4 個、INT2 拆 8 個、FP16 不拆 |
-| 上游 | `pe_control` 的 CSC column read 給 raw spad word 和 `mode` |
+| 上游 | `pe_control` 的 CSC column read 給 raw SPad entry 和 `mode` |
 | 下游 | `mac_top` 的 `a` / `b` operand bus |
 | Eyeriss v2 對應 | **無**。v2 單一精度，不需要 |
 | ⚠️ 卡住 | Q5（count field 在 multi-precision 下怎麼定義） |

@@ -3,8 +3,8 @@
 #
 # Eyeriss v2 §III-C: an all-to-all network inside the cluster; data from any
 # iact router can reach any PE (§III-C-1), each weight router reaches one row
-# of PEs (§III-C-2). How a word picks its PEs is not in the paper. Eyeriss v1
-# (JSSC 2017 §V-B) multicasts with tags, and a word only leaves when all its
+# of PEs (§III-C-2). How a beat picks its PEs is not in the paper. Eyeriss v1
+# (JSSC 2017 §V-B) multicasts with tags, and a beat only leaves when all its
 # destination PEs are ready -- the same rule as D2.
 #
 # This project's scheme (decided 2026-11-14, provisional like the packet format):

@@ -10,17 +10,17 @@
 // after reset, or after the previous layer's done when <reset> = 0 -- check the
 // shift register, pulse start, check that start copied it to the command. From
 // then on the TB is only the off-chip side, with random gaps: the iact and bias
-// ports offer their whole-layer stream (the GLB takes words only during its
+// ports offer their whole-layer stream (the GLB takes beats only during its
 // write runs); the weight ports are a DMA model (B45) that sends one pass's
 // weights per rising edge of weight_req and nothing more; every output port
-// takes words with random ready. The controller decides when anything moves.
-// Checks: every output port sends exactly the golden words in order; when done
-// rises every input word has been taken and every output has come; no
+// takes beats with random ready. The controller decides when anything moves.
+// Checks: every output port sends exactly the golden entries in order; when done
+// rises every input beat has been taken and every output has come; no
 // noc_local sim_error, no GLB read ahead of its write run (sim_stale), no
 // same-cycle read / write of one address, no bad length beat (sim_len_error),
 // no output beyond the count (controller sim_extra_out), no scan while a layer
 // runs and no start with an unloaded command (controller sim_cmd_error), no
-// weight word offered while weight_req is low (glb_cluster sim_wgt_overrun), no
+// weight beat offered while weight_req is low (glb_cluster sim_wgt_overrun), no
 // PE taking a second weight packet before a window used the first (pe_top
 // sim_w_overwrite).
 // +vec=, +in_pct=, +out_pct=, +timeout= (cycles per layer).
@@ -50,7 +50,7 @@ module top_conv_tb;
 
     logic [NC*NI-1:0] in_en = '0;
     wire  [NC*NI-1:0] in_rdy;
-    logic [39:0]      in_word [0:NC*NI-1];
+    logic [39:0]      in_beat [0:NC*NI-1];
     wire  [NC*72-1:0]  oc_iact_data, oc_weight_data;
     wire  [NC*160-1:0] oc_bias_data, oc_psum_data;
     wire  [NC*4-1:0]   oc_psum_en;
@@ -62,15 +62,15 @@ module top_conv_tb;
     generate
         for (gk = 0; gk < NC; gk = gk + 1) begin : g_k
             for (g = 0; g < 3; g = g + 1) begin : g_in3
-                assign oc_iact_data[gk*72 + g*24 +: 24]   = in_word[gk*NI + g][23:0];
-                assign oc_weight_data[gk*72 + g*24 +: 24] = in_word[gk*NI + 3 + g][23:0];
+                assign oc_iact_data[gk*72 + g*24 +: 24]   = in_beat[gk*NI + g][23:0];
+                assign oc_weight_data[gk*72 + g*24 +: 24] = in_beat[gk*NI + 3 + g][23:0];
                 assign in_rdy[gk*NI + g]     = i_rdy[gk*3 + g];
                 assign in_rdy[gk*NI + 3 + g] = w_rdy[gk*3 + g];
                 assign i_en[gk*3 + g] = in_en[gk*NI + g];
                 assign w_en[gk*3 + g] = in_en[gk*NI + 3 + g];
             end
             for (g = 0; g < 4; g = g + 1) begin : g_in4
-                assign oc_bias_data[gk*160 + g*40 +: 40] = in_word[gk*NI + 6 + g];
+                assign oc_bias_data[gk*160 + g*40 +: 40] = in_beat[gk*NI + 6 + g];
                 assign in_rdy[gk*NI + 6 + g] = b_rdy[gk*4 + g];
                 assign b_en[gk*4 + g] = in_en[gk*NI + 6 + g];
             end
@@ -125,7 +125,7 @@ module top_conv_tb;
     integer o_n [0:NC*4-1], o_ptr [0:NC*4-1];
     integer in_pct = 75, out_pct = 60, timeout_cycles = 100000;
     logic   bad_scan_busy = 1'b0, bad_no_scan = 1'b0, bad_dma_overrun = 1'b0;
-    // DMA model for the weight ports: per-pass chunk sizes, words it may send
+    // DMA model for the weight ports: per-pass chunk sizes, beats it may send
     integer w_ck [0:NC*NI-1][0:63], w_nck [0:NC*NI-1], w_lim [0:NC*NI-1], w_pass;
     logic   req_d;
     wire [NC-1:0] w_over;
@@ -153,7 +153,7 @@ module top_conv_tb;
         $finish;
     endtask
 
-    integer rl_n;                       // read_list result (vvp: no array word as a task output)
+    integer rl_n;                       // read_list result (vvp: no array element as a task output)
     task automatic read_list(input integer s, input logic is_out);
         integer k, n;
         logic [39:0] v;
@@ -225,7 +225,7 @@ module top_conv_tb;
                     in_en[s] = 1'b0;
                 else if (!in_en[s])
                     in_en[s] = $urandom_range(99) < in_pct;
-                in_word[s] = in_en[s] ? i_mem[s][i_ptr[s]] : {$urandom, $urandom};
+                in_beat[s] = in_en[s] ? i_mem[s][i_ptr[s]] : {$urandom, $urandom};
             end
             for (s = 0; s < NC*4; s = s + 1)
                 if (!oc_psum_rdy[s] || oc_psum_en[s]) oc_psum_rdy[s] = $urandom_range(99) < out_pct;
@@ -268,13 +268,13 @@ module top_conv_tb;
         for (s = 0; s < NC*4; s = s + 1)
             if (o_ptr[s] != o_n[s]) fail($sformatf("done with cluster %0d bank %0d at %0d outputs, expected %0d", s / 4, s % 4, o_ptr[s], o_n[s]));
         for (s = 0; s < NC*NI; s = s + 1)
-            if (i_ptr[s] != i_n[s]) fail($sformatf("done with cluster %0d input %0d at %0d of %0d words", s / NI, s % NI, i_ptr[s], i_n[s]));
+            if (i_ptr[s] != i_n[s]) fail($sformatf("done with cluster %0d input %0d at %0d of %0d beats", s / NI, s % NI, i_ptr[s], i_n[s]));
         $display("layer %0d: T=%0d P=%0d, %0d cycles", n_layers, T, P, cyc);
         n_layers = n_layers + 1;
     endtask
 
     initial begin
-        for (int s = 0; s < NC*NI; s = s + 1) in_word[s] = '0;
+        for (int s = 0; s < NC*NI; s = s + 1) in_beat[s] = '0;
         if (!$value$plusargs("vec=%s", vec_file)) vec_file = "build/top_1x1_vectors.hex";
         if ($value$plusargs("in_pct=%d", in_pct)) ;
         if ($value$plusargs("out_pct=%d", out_pct)) ;
@@ -290,7 +290,7 @@ module top_conv_tb;
             r = $fscanf(fd, " %c", tag);
         end
         if (n_layers == 0) fail("no vectors run");
-        $display("%0d layers, %0d output words, %0d cycles", n_layers, n_out, n_cycles);
+        $display("%0d layers, %0d output entries, %0d cycles", n_layers, n_out, n_cycles);
         $display("PASS (%0d/%0d)", n_checked, n_checked);
         $finish;
     end

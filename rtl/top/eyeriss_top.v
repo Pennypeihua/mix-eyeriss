@@ -9,9 +9,9 @@
 //   weight per weight router: one pass's packets after each rising edge of
 //          weight_req, nothing more (B45; the GLB weight wires are closed
 //          while weight_req is low)
-//   bias   per psum bank: W words per tile on the standalone / start clusters
+//   bias   per psum bank: W entries per tile on the standalone / start clusters
 //          when bias_en = 1
-//   psum   out per psum bank: W words per tile on the standalone / end clusters
+//   psum   out per psum bank: W entries per tile on the standalone / end clusters
 // Cluster k = r*COLS + c, r = 0 the north row; per-cluster buses at [k*w +: w].
 //
 // Reference: golden/command.py

@@ -103,7 +103,7 @@ module spad_limit_tb;
         wait_idle(1'b1);
     endtask
 
-    // sparse weight: pkt_n_segment columns, starts 0, 1, 2 ... (words in words)
+    // sparse weight: pkt_n_segment columns, starts 0, 1, 2 ... (in entries)
     task automatic weight_packet(input integer pkt_n_segment, input integer pkt_n_entry);
         integer k;
         logic [23:0] b;
@@ -222,13 +222,13 @@ module spad_limit_tb;
         weight_packet(17, 17);
         expect_flag("weight addr, 17 columns", u_wght.sim_limit_error, 1'b1);
 
-        // -------------------------------------------------- weight data: 96 words
+        // -------------------------------------------------- weight data: 96 entries
         restart();
         weight_packet(1, 96);
-        expect_flag("weight data, 96 words", u_wght.sim_limit_error, 1'b0);
+        expect_flag("weight data, 96 entries", u_wght.sim_limit_error, 1'b0);
         restart();
         weight_packet(1, 97);
-        expect_flag("weight data, 97 words", u_wght.sim_limit_error, 1'b1);
+        expect_flag("weight data, 97 entries", u_wght.sim_limit_error, 1'b1);
         restart();
         w_sparse = 1'b0;
         weight_dense_packet(16, 12);

@@ -6,8 +6,8 @@
 // golden/glb.py. -DRAM_LUT: ram_style = distributed (same behaviour expected).
 //
 // Every phase runs the channels listed in it with random ready: each stream out
-// must equal the golden word list in order (nothing lost, nothing twice), the in
-// port must take exactly the words golden says and hold the rest, rt_* must stay
+// must equal the golden beat list in order (nothing lost, nothing twice), the in
+// port must take exactly the beats golden says and hold the rest, rt_* must stay
 // stable while not ready.
 //
 // Assertion: no bank may read and write one address in the same cycle. Phases
@@ -53,7 +53,7 @@
 
 module glb_tb;
 
-    localparam N = `N_CH, W = 40, CFG_W = 36, MAX_WORDS = 2048, TIMEOUT = 200000;
+    localparam N = `N_CH, W = 40, CFG_W = 36, MAX_BEATS = 2048, TIMEOUT = 200000;
 
     logic clk = 1'b0, rst_n = 1'b0;
     always #5 clk = ~clk;
@@ -162,7 +162,7 @@ module glb_tb;
         .in_enable(in_enable[0]), .in_ready(in_ready[0]), .in_data(in_b),
         .rt_enable(rt_enable[0]), .rt_ready(rt_ready[0]), .rt_data(rt_b),
         .oc_enable(oc_enable[0]), .oc_ready(oc_ready[0]), .oc_data(oc_b));
-    // "| 0": a direct assign of a same-width bus to an array word crashes vvp 12
+    // "| 0": a direct assign of a same-width bus to an array element crashes vvp 12
     assign rt_data[0] = W'(rt_b) | {W{1'b0}};
     assign oc_data[0] = W'(oc_b) | {W{1'b0}};
     assign mem_re[0] = dut.u_mem.re;
@@ -173,13 +173,13 @@ module glb_tb;
 
     // ---------------------------------------------------------------- vectors
     string  vec_file;
-    integer fd, r, n_checked = 0, n_phases = 0, n_words = 0, n_collisions = 0;
+    integer fd, r, n_checked = 0, n_phases = 0, n_beats = 0, n_collisions = 0;
     logic [7:0] tag;
 
-    logic [W-1:0] i_mem [0:N-1][0:MAX_WORDS-1];
-    logic [W-1:0] r_mem [0:N-1][0:MAX_WORDS-1];
-    logic [W-1:0] o_mem [0:N-1][0:MAX_WORDS-1];
-    logic [W-1:0] b_mem [0:N-1][0:MAX_WORDS-1];
+    logic [W-1:0] i_mem [0:N-1][0:MAX_BEATS-1];
+    logic [W-1:0] r_mem [0:N-1][0:MAX_BEATS-1];
+    logic [W-1:0] o_mem [0:N-1][0:MAX_BEATS-1];
+    logic [W-1:0] b_mem [0:N-1][0:MAX_BEATS-1];
     integer n_in [0:N-1], n_sent [0:N-1], n_rt [0:N-1], n_oc [0:N-1];
     integer i_ptr [0:N-1], r_ptr [0:N-1], o_ptr [0:N-1];
     integer n_bias [0:N-1], n_btaken [0:N-1], b_ptr [0:N-1];
@@ -299,19 +299,19 @@ module glb_tb;
                 prev_rt[c] = rt_data[c];
                 if (rt_enable[c] && rt_ready[c]) begin
                     if (r_ptr[c] >= n_rt[c])
-                        fail($sformatf("phase %0d ch %0d: extra router word %h", n_phases, c, rt_data[c]));
+                        fail($sformatf("phase %0d ch %0d: extra router beat %h", n_phases, c, rt_data[c]));
                     else if (!expect_col[c] && !expect_stale[c] && rt_data[c] !== r_mem[c][r_ptr[c]])
-                        fail($sformatf("phase %0d ch %0d router word %0d: got %h exp %h", n_phases, c, r_ptr[c], rt_data[c], r_mem[c][r_ptr[c]]));
+                        fail($sformatf("phase %0d ch %0d router beat %0d: got %h exp %h", n_phases, c, r_ptr[c], rt_data[c], r_mem[c][r_ptr[c]]));
                     r_ptr[c] = r_ptr[c] + 1;
-                    n_words = n_words + 1;
+                    n_beats = n_beats + 1;
                 end
                 if (oc_enable[c] && oc_ready[c]) begin
                     if (o_ptr[c] >= n_oc[c])
-                        fail($sformatf("phase %0d ch %0d: extra off-chip word %h", n_phases, c, oc_data[c]));
+                        fail($sformatf("phase %0d ch %0d: extra off-chip beat %h", n_phases, c, oc_data[c]));
                     else if (oc_data[c] !== o_mem[c][o_ptr[c]])
-                        fail($sformatf("phase %0d ch %0d off-chip word %0d: got %h exp %h", n_phases, c, o_ptr[c], oc_data[c], o_mem[c][o_ptr[c]]));
+                        fail($sformatf("phase %0d ch %0d off-chip beat %0d: got %h exp %h", n_phases, c, o_ptr[c], oc_data[c], o_mem[c][o_ptr[c]]));
                     o_ptr[c] = o_ptr[c] + 1;
-                    n_words = n_words + 1;
+                    n_beats = n_beats + 1;
                 end
                 if (in_enable[c] && in_ready[c]) begin
                     i_ptr[c] = i_ptr[c] + 1;
@@ -319,7 +319,7 @@ module glb_tb;
                 end
                 if (bi_enable[c] && bi_ready[c] === 1'b1) begin
                     if (b_ptr[c] >= n_btaken[c])
-                        fail($sformatf("phase %0d ch %0d: bias word taken that must be held", n_phases, c));
+                        fail($sformatf("phase %0d ch %0d: bias beat taken that must be held", n_phases, c));
                     b_ptr[c] = b_ptr[c] + 1;
                     bi_enable[c] = 1'b0;
                 end
@@ -369,8 +369,8 @@ module glb_tb;
             r = $fscanf(fd, " %c", tag);
         end
         if (n_phases == 0) fail("no vectors run");
-        $display("%0d phases, %0d words out, %0d collision cycles, %0d stale reads (all expected)",
-                 n_phases, n_words, n_collisions, n_stale);
+        $display("%0d phases, %0d beats out, %0d collision cycles, %0d stale reads (all expected)",
+                 n_phases, n_beats, n_collisions, n_stale);
         $display("PASS (%0d/%0d)", n_checked, n_checked);
         $finish;
     end

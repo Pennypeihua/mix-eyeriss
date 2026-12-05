@@ -16,7 +16,7 @@
 #   - W <= 384 (B23)
 #   - tiles split along M (B46): M % T == 0, m0 = M / T <= 32
 #   - the command fields the RTL derives from the role agree with the scenario
-#     (psum mode, bias run, psum read, output words), chain length == used rows
+#     (psum mode, bias run, psum read, output entries), chain length == used rows
 #
 # Streams (B44): every iact bank gets, per tile and pass, one length beat
 # {0, len} and then its stream; weights, bias and outputs as in Step 4 / 5,
@@ -75,7 +75,7 @@ def _cluster_dict(v):
     return dict(isp=c["i_sparse"], idcw=c["i_dcw"], wsp=c["w_sparse"], wdcw=c["w_dcw"], c0u=c["c0u"],
                 c0s=c["c0s"], n_segment=c["n_segment"], M=c["M"], sgn=c["iact_signed"], listen=c["listen"],
                 chain=c["chain"], imode=[0] * 3, wmode=[0] * 3, pmode=[0] * 4, bias_en=c["bias_en"],
-                do_bias=1, psum_rd=1, psum_wr=int(c["P"] > 1), words=c["words"], R=c["R"])
+                do_bias=1, psum_rd=1, psum_wr=int(c["P"] > 1), entries=c["entries"], R=c["R"])
 
 
 def _tile(v):
@@ -110,7 +110,7 @@ def tiled(name, L, T):
     E = L["Wd"] - L["S"] + 1
     for t, tl in enumerate(tiles):
         for j in range(C.COLS):
-            want = Mh.out_words([ref[m][j] for m in range(t * m0, (t + 1) * m0)], m0, E)
+            want = Mh.out_entries([ref[m][j] for m in range(t * m0, (t + 1) * m0)], m0, E)
             _need(tl["out"][0][j] == want, f"{name}: tile {t} column {j} is not the slice of the whole layer")
     return dict(name=name, dims=(1, 1), clusters=[cl], tiles=tiles, M=M)
 
@@ -150,9 +150,9 @@ def weight_packets(beats, sparse, m0):
     k, n, pos = KINDS["weight"], 0, 0
     while pos < len(beats):
         hdr = beats[pos]
-        pkt_n_segment, fill = hdr & ((1 << k["nsegment_w"]) - 1), (hdr >> k["nsegment_w"]) & ((1 << k["nentry_w"]) - 1)
+        pkt_n_segment, n_entry = hdr & ((1 << k["nsegment_w"]) - 1), (hdr >> k["nsegment_w"]) & ((1 << k["nentry_w"]) - 1)
         # sparse: header + address beats + one entry per beat; dense: ceil(m0 / 3) beats per column
-        pos += 1 + (-(-pkt_n_segment // k["apb"]) + fill if sparse else pkt_n_segment * -(-m0 // 3))
+        pos += 1 + (-(-pkt_n_segment // k["apb"]) + n_entry if sparse else pkt_n_segment * -(-m0 // 3))
         n += 1
     _need(pos == len(beats), "weight beats end inside a packet")
     return n
@@ -188,15 +188,15 @@ def fields(rec):
     T, P = len(tiles), len(tiles[0]["passes"])
     _need(all(len(t["passes"]) == P for t in tiles), "tiles with different pass counts")
     c0 = cls[0]
-    for key in ("isp", "idcw", "wsp", "wdcw", "c0u", "c0s", "n_segment", "M", "sgn", "words"):
+    for key in ("isp", "idcw", "wsp", "wdcw", "c0u", "c0s", "n_segment", "M", "sgn", "entries"):
         _need(all(c[key] == c0[key] for c in cls), f"{key} differs between clusters")
-    # dense iacts: one iact per word, so the words per segment are C0U; the
+    # dense iacts: one iact per entry, so the entries per segment are C0U; the
     # PE takes both from c0u (no separate field, 2026-12-02)
-    _need(c0["isp"] or c0["idcw"] == c0["c0u"], f"dense iact words per segment {c0['idcw']} != c0u {c0['c0u']}")
-    # dense weights: a column of m0 weights takes ceil(m0 / 2) words (SIMD = 2,
+    _need(c0["isp"] or c0["idcw"] == c0["c0u"], f"dense iact entries per segment {c0['idcw']} != c0u {c0['c0u']}")
+    # dense weights: a column of m0 weights takes ceil(m0 / 2) entries (SIMD = 2,
     # §IV-B); the PE derives it from m0 (no separate field, 2026-12-02)
-    _need(c0["wsp"] or c0["wdcw"] == -(-c0["M"] // 2), f"dense weight words per column {c0['wdcw']} != ceil(m0 / 2)")
-    W, m0 = c0["words"], c0["M"]
+    _need(c0["wsp"] or c0["wdcw"] == -(-c0["M"] // 2), f"dense weight entries per column {c0['wdcw']} != ceil(m0 / 2)")
+    W, m0 = c0["entries"], c0["M"]
     _need(1 <= W <= PSUM["depth"], f"W = {W} must be 1..{PSUM['depth']} (B23)")
     _need(rec["M"] % T == 0 and rec["M"] // T == m0, f"M = {rec['M']}, T = {T}, m0 = {m0}: M must be T * m0")
     _need(m0 <= M0_MAX, f"m0 = {m0} > {M0_MAX}")
@@ -216,10 +216,10 @@ def fields(rec):
             n_out = W if ro in (ALONE, END) else 0
             _need([len(o) for o in tl["out"][k]] == [n_out] * 4, f"cluster {k} tile {t}: outputs vs role")
             n_b = W if reads and bias_en else 0
-            _need([len(b) for b in tl["bias"][k]] == [n_b] * 4, f"cluster {k} tile {t}: bias words vs role")
+            _need([len(b) for b in tl["bias"][k]] == [n_b] * 4, f"cluster {k} tile {t}: bias entries vs role")
             for q, pc in enumerate(tl["passes"]):
                 for s in pc[k][1]:
-                    _need(len(s) <= IACT["depth"] and len(s) < 1 << LEN_W, f"iact stream of {len(s)} words")
+                    _need(len(s) <= IACT["depth"] and len(s) < 1 << LEN_W, f"iact stream of {len(s)} entries")
     lay = dict(isp=c0["isp"], wsp=c0["wsp"], c0u=c0["c0u"], c0s=c0["c0s"],
                n_segment=c0["n_segment"], m0=m0, mode=MODE_INT8, sgn=c0["sgn"], P=P, T=T, W=W, bias_en=bias_en)
     per = [dict(listen=c["listen"], imode=c["imode"], wmode=c["wmode"], chain=[c["chain"][0]], role=[ro])
@@ -285,10 +285,10 @@ def streams(rec, len_beats=True):
 # tb/top/top_conv_tb.v vectors (hex):
 #   L <n clusters> <command bits> <T> <P> <reset before this layer: 1 / 0>
 #   C <command, hex>
-#   per cluster: 10 lines input stream (0-2 iact, 3-5 weight, 6-9 bias) <n> <words>;
-#                each weight line is followed by <n passes> <words of each pass>
+#   per cluster: 10 lines input stream (0-2 iact, 3-5 weight, 6-9 bias) <n> <beats>;
+#                each weight line is followed by <n passes> <beats of each pass>
 #                (the TB's DMA sends one pass per rising edge of weight_req)
-#   per cluster: 4 lines expected output per psum bank <n> <words>
+#   per cluster: 4 lines expected output per psum bank <n> <entries>
 #   E
 # -----------------------------------------------------------------------------
 def write_vectors(recs, path, tweak=None, reset_each=True):
@@ -390,7 +390,7 @@ if __name__ == "__main__":
     L = C.layer(rng, 2, 66, 6, 6, 3, 3, 2, True, True, False, 0.3)
     n += _expect_reject(tiled, "m0 > 32", L, 2)                             # m0 = 33
     big = from_cluster("W", C.step4_layers()[0])
-    big["clusters"][0] = dict(big["clusters"][0], words=385)
+    big["clusters"][0] = dict(big["clusters"][0], entries=385)
     n += _expect_reject(fields, big)                                        # W = 385
     dup = from_cluster("dup", C.step4_layers()[0])                          # a weight packet sent twice
     w0 = dup["tiles"][0]["passes"][1][0][0]

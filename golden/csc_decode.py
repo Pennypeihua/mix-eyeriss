@@ -5,13 +5,13 @@
 #   entries addr[c] .. addr[c+1]-1 belong to column c;
 #   row position starts at -1, each entry advances it by count+1.
 # SPad images (csc_encode.iact_spad_image / weight_spad_image) are walked the
-# same way, word by word and lane by lane; column c ends at starts[c+1], the
-# last column at `fill`. An all-zero count-data pair (SIMD pad, or a real zero
+# same way, entry by entry and lane by lane; column c ends at starts[c+1], the
+# last column at `n_entry`. An all-zero count-data pair (SIMD pad, or a real zero
 # in dense mode) still advances the row but is flagged `gated` (§IV-B).
 #
 # RTL reference: column_beats() gives, for one column request, the exact beat
 # sequence the CSC column reads in rtl/pe/pe_control.v must emit (one beat =
-# one data-SPad word = LANES pairs, `last` on the column's final word, nothing
+# one data-SPad entry = LANES pairs, `last` on the column's final entry, nothing
 # at all for an empty column); golden/pe_control.py builds the pe_control_tb
 # vectors from it. (The standalone csc_decode.v and its testbenches were
 # merged into pe_control, 2026-12-01.)
@@ -56,39 +56,39 @@ def _unpack_pair(p: int):
     return p >> DATA_BITS, data
 
 
-def column_range(starts, fill, c, dense_col_words=None):
-    """Word range [lo, hi) of column c. Sparse: starts[c] .. starts[c+1] (or
-    fill for the last column). Dense: address SPad unused, c * col_words."""
-    if dense_col_words is not None:
-        return c * dense_col_words, (c + 1) * dense_col_words
-    return starts[c], (starts[c + 1] if c + 1 < len(starts) else fill)
+def column_range(starts, n_entry, c, dense_col_entries=None):
+    """Entry range [lo, hi) of column c. Sparse: starts[c] .. starts[c+1] (or
+    n_entry for the last column). Dense: address SPad unused, c * col_entries."""
+    if dense_col_entries is not None:
+        return c * dense_col_entries, (c + 1) * dense_col_entries
+    return starts[c], (starts[c + 1] if c + 1 < len(starts) else n_entry)
 
 
-def column_beats(starts, words, fill, lanes: int, c, dense_col_words=None):
+def column_beats(starts, entries, n_entry, lanes: int, c, dense_col_entries=None):
     """Beats csc_decode.v emits for one request of column c:
     list of (last, [(row, data, gated) per lane]). Empty column -> []."""
-    lo, hi = column_range(starts, fill, c, dense_col_words)
+    lo, hi = column_range(starts, n_entry, c, dense_col_entries)
     row, beats = -1, []
     for w in range(lo, hi):
         lanes_out = []
         for lane in range(lanes):
-            count, data = _unpack_pair((words[w] >> (PAIR_BITS * lane)) & ((1 << PAIR_BITS) - 1))
+            count, data = _unpack_pair((entries[w] >> (PAIR_BITS * lane)) & ((1 << PAIR_BITS) - 1))
             row += count + 1
             lanes_out.append((row, data, count == 0 and data == 0))
         beats.append((w == hi - 1, lanes_out))
     return beats
 
 
-def beats_from_words(words, lanes: int):
-    """Same beat rule as column_beats, for a list of SPad words."""
+def beats_from_entries(entries, lanes: int):
+    """Same beat rule as column_beats, for a list of SPad entries."""
     row, beats = -1, []
-    for w_i, w in enumerate(words):
+    for w_i, w in enumerate(entries):
         lanes_out = []
         for lane in range(lanes):
             count, data = _unpack_pair((w >> (PAIR_BITS * lane)) & ((1 << PAIR_BITS) - 1))
             row += count + 1
             lanes_out.append((row, data, count == 0 and data == 0))
-        beats.append((w_i == len(words) - 1, lanes_out))
+        beats.append((w_i == len(entries) - 1, lanes_out))
     return beats
 
 
@@ -96,21 +96,21 @@ def column_beats_sw(sw, k, dense, dcw):
     """iact sliding-window buffer (golden/pe_load.py IactSlidingWindow): beats for window segment k.
     Returns (address index, beats)."""
     idx = sw.segment_range(k, dense, dcw)[0]
-    return idx, beats_from_words(sw.segment_words(k, dense, dcw), 1)
+    return idx, beats_from_entries(sw.segment_words(k, dense, dcw), 1)
 
 
-def spad_walk(starts, words, fill, lanes: int):
+def spad_walk(starts, entries, n_entry, lanes: int):
     """Yield (col, lane, row, data, gated) per stored pair, in SPad read order."""
     for c in range(len(starts)):
-        for _, lanes_out in column_beats(starts, words, fill, lanes, c):
+        for _, lanes_out in column_beats(starts, entries, n_entry, lanes, c):
             for lane, (row, data, gated) in enumerate(lanes_out):
                 yield c, lane, row, data, gated
 
 
-def spad_decode_columns(starts, words, fill, lanes: int, col_len):
+def spad_decode_columns(starts, entries, n_entry, lanes: int, col_len):
     lens = [col_len] * len(starts) if isinstance(col_len, int) else list(col_len)
     cols = [[0] * n for n in lens]
-    for c, _, row, data, gated in spad_walk(starts, words, fill, lanes):
+    for c, _, row, data, gated in spad_walk(starts, entries, n_entry, lanes):
         if gated:
             continue
         assert row < lens[c], f"col {c}: row {row} out of range {lens[c]}"
@@ -169,7 +169,7 @@ if __name__ == "__main__":
     print("ragged columns: PASS (1/1)")
 
     # SPad image round trips (sparse + dense), sized to Fig. 17 SPads.
-    # Cases that do not fit (too many words / start address overflow) are
+    # Cases that do not fit (too many entries / start address overflow) are
     # rejected by the image builder and counted separately.
     def spad_round_trip(build, lanes, gen_shape, label):
         n = errs = rejected = gated = 0
@@ -180,13 +180,13 @@ if __name__ == "__main__":
                     cols = [[0 if rng.random() < sp else rng.choice([v for v in range(-128, 128) if v])
                              for _ in range(L)] for L in lens]
                     try:
-                        starts, words, fill = build(csc_encode_columns(cols, dense=dense))
+                        starts, entries, n_entry = build(csc_encode_columns(cols, dense=dense))
                     except AssertionError:
                         rejected += 1
                         continue
                     n += 1
-                    gated += sum(g for *_, g in spad_walk(starts, words, fill, lanes))
-                    if spad_decode_columns(starts, words, fill, lanes, lens) != cols:
+                    gated += sum(g for *_, g in spad_walk(starts, entries, n_entry, lanes))
+                    if spad_decode_columns(starts, entries, n_entry, lanes, lens) != cols:
                         errs += 1
         print(f"{label} SPad round trip: {'PASS' if errs == 0 else 'FAIL'} "
               f"({n - errs}/{n}, {rejected} rejected as not fitting, {gated} gated pairs)")

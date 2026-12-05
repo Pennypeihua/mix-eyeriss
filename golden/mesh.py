@@ -5,7 +5,7 @@
 #
 # Fig. 8 operating modes -> this project's configuration (B34, from the figure
 # on p. 6 as read by the user; the figure is 2×1, 2 routers / 2 PEs per cluster):
-#   router mode (per router)  decides which clusters a word reaches
+#   router mode (per router)  decides which clusters a beat reaches
 #   routing beat mask (B29)   decides which PEs inside each cluster take it
 #   8b high bandwidth     unicast routers  + one PE per packet
 #   8d grouped multicast  unicast routers  + several PEs per packet
@@ -47,7 +47,7 @@ import random
 from pathlib import Path
 
 from conv import conv1d, conv2d, conv2d_dw, fc, wrap, rand_iact, rand_weight
-from glb import bias_words, check_agen, check_psum_tile, IACT, PSUM
+from glb import bias_entries, check_agen, check_psum_tile, IACT, PSUM
 from noc_local import frame, deliver
 from noc_router import (mesh_walk, check_no_comb_loop, MeshDeadEndError, RouteConflictError,
                         GLB, N, S, PE)
@@ -138,12 +138,12 @@ def pe_work(xr, Wr, M, C0, S, iact_dense, wght_dense, signed, label, U=1):
     segment_list = row_segments(xr, U)
     segment_list += [[0] * (C0 * U)] * max(0, E - 1 + n_segment - len(segment_list))
     pkts = iact_row_packets(segment_list[:E - 1 + n_segment], n_segment, iact_dense)
-    w = encode_packet("weight", img["w_addr"] or [0] * img["w_n_segment"], img["w_data"], img["w_fill"], wght_dense, m0=img["m0"])
+    w = encode_packet("weight", img["w_addr"] or [0] * img["w_n_segment"], img["w_data"], img["w_n_entry"], wght_dense, m0=img["m0"])
     return pkts, w, m.ref
 
 
-def out_words(vals_per_m, M, E):
-    """Psum words a column sends: per position e, {v[2k+1], v[2k]}."""
+def out_entries(vals_per_m, M, E):
+    """Psum entries a column sends: per position e, {v[2k+1], v[2k]}."""
     col = []
     for e in range(E):
         v = [vals_per_m[m][e] for m in range(M)] + [0] * (M % 2)
@@ -152,7 +152,7 @@ def out_words(vals_per_m, M, E):
 
 
 def new_cluster(M, R_used, C0, S, iact_dense, wght_dense, signed, E, U=1):
-    return dict(P=1, bias_en=0, do_bias=0, psum_rd=0, psum_wr=0, words=-(-M // 2) * E, R=R_used, M=M,
+    return dict(P=1, bias_en=0, do_bias=0, psum_rd=0, psum_wr=0, entries=-(-M // 2) * E, R=R_used, M=M,
                 sgn=int(signed), isp=int(not iact_dense), wsp=int(not wght_dense),
                 idcw=C0 * U if iact_dense else 0, wdcw=-(-M // 2) if wght_dense else 0,
                 c0u=C0 * U, c0s=C0 * S, n_segment=math.ceil(S / U), imode=[UNI] * 3, wmode=[0] * 3, pmode=[0] * 4,
@@ -180,8 +180,8 @@ def finish(name, clusters, passes, iact_plan, weight_planes, columns, E, dims, p
         except DeadlockError as err:
             raise MeshConfigError(f"{name} pass {q}: {err}") from None
     for c in clusters:
-        check_agen(PSUM["depth"], 0, c["words"], 0, 1)
-        check_psum_tile([c["words"] * 2] * 4)
+        check_agen(PSUM["depth"], 0, c["entries"], 0, 1)
+        check_psum_tile([c["entries"] * 2] * 4)
         for s in passes[0][clusters.index(c)][1]:
             check_agen(IACT["depth"], 0, len(s), 0, 1)
     return dict(name=name, clusters=clusters, passes=passes)
@@ -235,7 +235,7 @@ def scen_8b(rng):
             passes[q][k] = (w_streams, i_streams)
             iact_plan[q][1].extend(orders)
         ref = conv2d(x, W, 1, layer=f"8b c{k}")
-        cl["out"] = [out_words([ref[m][j] for m in range(M)], M, E) for j in range(PE_COLS)]
+        cl["out"] = [out_entries([ref[m][j] for m in range(M)], M, E) for j in range(PE_COLS)]
         clusters.append(cl)
     columns = [[k * N_PE + pe_index(0, j)] for k in range(2) for j in range(PE_COLS)]
     return finish("8b", clusters, passes, iact_plan, None, columns, E, DIMS)
@@ -273,7 +273,7 @@ def scen_8d_chain(rng):
         cl["listen"] = [((i + j) % 3) for i in range(PE_ROWS) for j in range(PE_COLS)]
         if k == 0:
             cl.update(bias_en=1, do_bias=1, psum_rd=1)
-            cl["bias"] = [bias_words(bias, M, E)] * 4
+            cl["bias"] = [bias_entries(bias, M, E)] * 4
         rows = {}
         w_streams = []
         for i in range(PE_ROWS):
@@ -296,7 +296,7 @@ def scen_8d_chain(rng):
         orders_all += orders
         clusters.append(cl)
     ref = conv2d(x, W, 1, bias=bias, layer="8d chain")
-    clusters[1]["out"] = [out_words([ref[m][j] for m in range(M)], M, E) for j in range(PE_COLS)]
+    clusters[1]["out"] = [out_entries([ref[m][j] for m in range(M)], M, E) for j in range(PE_COLS)]
     columns = [[pe_index(i, j) for i in range(PE_ROWS)] + [N_PE + pe_index(i, j) for i in range(PE_ROWS)]
                for j in range(PE_COLS)]
     return finish("8d+chain", clusters, passes, [(planes, orders_all)], None, columns, E, DIMS,
@@ -333,8 +333,8 @@ def scen_8c(rng, dims=DIMS, mode=BCAST, name="8c"):
                 _, w, ref = pe_work(x, Wij, M, C0, S, False, False, True, f"8c c{k} PE({i},{j})")
                 acc = [[wrap(acc[m][e] + ref[m][e]) for e in range(E)] for m in range(M)]
                 w_streams[i] += frame(1 << j, w)
-            cl["bias"][j] = bias_words(b, M, E)
-            outs.append(out_words(acc, M, E))
+            cl["bias"][j] = bias_entries(b, M, E)
+            outs.append(out_entries(acc, M, E))
         cl["out"] = outs
         want = {p: [bb for pk in pkts for bb in pk] for p in range(N_PE)}
         check_local([stream, [], []], cl["listen"], want)
@@ -377,8 +377,8 @@ def scen_8e(rng, dims=DIMS, mode=BCAST, name="8e"):
                                   M, C0, S, False, False, False, f"8e c{k} PE({i},{j})")
                 w_streams[i] += frame(1 << j, w)
             ref = conv2d(x, Wg, 1, bias=b, layer=f"8e c{k} col {j}")
-            cl["bias"][j] = bias_words(b, M, E)
-            outs.append(out_words([ref[m][0] for m in range(M)], M, E))
+            cl["bias"][j] = bias_entries(b, M, E)
+            outs.append(out_entries([ref[m][0] for m in range(M)], M, E))
         cl["out"] = outs
         want = {pe_index(i, j): [bb for p_ in pk[i] for bb in p_] for i in range(R) for j in range(PE_COLS)}
         check_local([streams[0], streams[1], []], cl["listen"], want)
@@ -431,8 +431,8 @@ def scen_dw(rng, dims=DIMS_H):
                 orders[h % 3].append(([k * N_PE + p for p in pes], e, len(pkts[e])))
         check_local(i_streams, cl["listen"],
                     {p: [bb for pk in rows[h][0] for bb in pk] for h in rows for p in rows[h][1]})
-        cl["bias"] = [bias_words(b, M, E)] * 4
-        cl["out"] = [out_words([ref[4 * k + j]], M, E) for j in range(PE_COLS)]
+        cl["bias"] = [bias_entries(b, M, E)] * 4
+        cl["out"] = [out_entries([ref[4 * k + j]], M, E) for j in range(PE_COLS)]
         passes[0][k] = (w_streams, i_streams)
         orders_all += orders
         clusters.append(cl)
@@ -476,8 +476,8 @@ def scen_fc(rng, dims=DIMS_H):
                 xr = [x[c][0] for c in range(C0 * i, C0 * i + C0)]
                 _, w, _ = pe_work(xr, Wr, M0, C0, S, False, False, True, f"fc c{k} PE({i},{j})")
                 w_streams[i] += frame(1 << j, w)
-            cl["bias"][j] = bias_words(b[g * M0:(g + 1) * M0], M0, E)
-            outs.append(out_words([[ref[g * M0 + m]] for m in range(M0)], M0, E))
+            cl["bias"][j] = bias_entries(b[g * M0:(g + 1) * M0], M0, E)
+            outs.append(out_entries([[ref[g * M0 + m]] for m in range(M0)], M0, E))
         cl["out"] = outs
         want = {pe_index(i, j): pk[i][0] for i in range(PE_ROWS) for j in range(PE_COLS)}
         check_local(streams, cl["listen"], want)
@@ -538,8 +538,8 @@ def scen_9c(rng):
                      for c in range(C0)] for m in range(M0)]
             b = [rng.randint(-20000, 20000) for _ in range(M0)]
             ref = fc(x, Wsum, bias=b, layer=f"9c c{k} col {j}")
-            cl["bias"][j] = bias_words(b, M0, E)
-            cl["out"][j] = out_words([[v] for v in ref], M0, E)
+            cl["bias"][j] = bias_entries(b, M0, E)
+            cl["out"][j] = out_entries([[v] for v in ref], M0, E)
         check_local([stream, [], []], cl["listen"], {p: pk[0] for p in range(N_PE)})
         passes[0][k] = (w_streams, [stream if k == 0 else [], [], []])
         clusters.append(cl)
@@ -584,8 +584,8 @@ def scen_9a(rng):
                               M0, C0, S, False, False, False, f"9a c{k} row {i}")
             w_streams.append(frame(0b1111, w))
         ref = conv2d(x, Wk, 1, bias=b, layer=f"9a c{k}")
-        cl["bias"] = [bias_words(b, M0, E)] * 4
-        cl["out"] = [out_words([ref[m][j] for m in range(M0)], M0, E) for j in range(PE_COLS)]
+        cl["bias"] = [bias_entries(b, M0, E)] * 4
+        cl["out"] = [out_entries([ref[m][j] for m in range(M0)], M0, E) for j in range(PE_COLS)]
         check_local(streams, listen, want)
         passes[0][k] = (w_streams, streams if k == 0 else [[], [], []])
         clusters.append(cl)
@@ -630,9 +630,9 @@ def scen_chain11(rng):
                 pmodes[(r, c)] = pm
                 if q == 0:
                     cl.update(bias_en=1, do_bias=1, psum_rd=1)
-                    cl["bias"] = [bias_words(b, M0, E)] * 4
+                    cl["bias"] = [bias_entries(b, M0, E)] * 4
                 if q == 3:
-                    cl["out"] = [out_words([ref[m][j] for m in range(M0)], M0, E) for j in range(PE_COLS)]
+                    cl["out"] = [out_entries([ref[m][j] for m in range(M0)], M0, E) for j in range(PE_COLS)]
                 rows_, w_streams = {}, []
                 listen = [0] * N_PE
                 for ip in range(used):
@@ -710,8 +710,8 @@ def scen_9b(rng):
                 orders[h % 3].append(([k * N_PE + p_ for p_ in pes], e, len(pkts[e])))
         check_local(i_streams, cl["listen"],
                     {p_: [bb for pk in rows[h][0] for bb in pk] for h in rows for p_ in rows[h][1]})
-        cl["bias"] = [bias_words(b, M, E)] * 4
-        cl["out"] = [out_words([ref[4 * k + j]], M, E) for j in range(PE_COLS)]
+        cl["bias"] = [bias_entries(b, M, E)] * 4
+        cl["out"] = [out_entries([ref[4 * k + j]], M, E) for j in range(PE_COLS)]
         passes[0][k] = (w_streams, i_streams)
         orders_all += orders
         clusters.append(cl)
@@ -727,10 +727,10 @@ def scenarios_8x2(seed=2):
 # -----------------------------------------------------------------------------
 # tb/mesh/mesh_conv_tb.v vectors (hex):
 #   L <n clusters> <P>
-#   per cluster:  K <bias_en> <do_bias> <psum_rd> <psum_wr> <psum words> <used PE rows> <M>
+#   per cluster:  K <bias_en> <do_bias> <psum_rd> <psum_wr> <psum entries> <used PE rows> <M>
 #                   <iact_signed> <i_sparse> <w_sparse> <i_dcw> <w_dcw> <c0u> <c0s> <n_segment>
 #                   <iact mode × 3> <weight mode × 3> <psum mode × 4> <listen × 12> <chain × 4>
-#   per cluster:  4 lines bias stream per psum bank          <n> <words>
+#   per cluster:  4 lines bias stream per psum bank          <n> <entries>
 #   per pass:     Q, then per cluster 3 weight + 3 iact streams
 #   per cluster:  4 lines expected off-chip output per psum bank
 #   E
@@ -744,7 +744,7 @@ def write_vectors(scens, path, tweak=None):
             f.write(f"L {len(cls):x} {len(sc['passes']):x}\n")
             for c in cls:
                 f.write("K " + " ".join(f"{c[k]:x}" for k in (
-                    "bias_en", "do_bias", "psum_rd", "psum_wr", "words", "R", "M", "sgn", "isp", "wsp",
+                    "bias_en", "do_bias", "psum_rd", "psum_wr", "entries", "R", "M", "sgn", "isp", "wsp",
                     "idcw", "wdcw", "c0u", "c0s", "n_segment"))
                     + " " + " ".join(f"{v:x}" for v in c["imode"] + c["wmode"] + c["pmode"] + c["listen"] + c["chain"])
                     + "\n")
@@ -802,7 +802,7 @@ if __name__ == "__main__":
     sc = scenarios()
     for s in sc:
         n_out = sum(len(o) for c in s["clusters"] for o in c["out"])
-        print(f"{s['name']}: {len(s['passes'])} pass(es), {n_out} output words: checks PASS")
+        print(f"{s['name']}: {len(s['passes'])} pass(es), {n_out} output entries: checks PASS")
     try:
         check_psum_tile([769])
         raise SystemExit("FAIL")
@@ -823,7 +823,7 @@ if __name__ == "__main__":
     sc_h = scenarios_1x2()
     for s in sc_h:
         n_out = sum(len(o) for c in s["clusters"] for o in c["out"])
-        print(f"1x2 {s['name']}: {n_out} output words: checks PASS")
+        print(f"1x2 {s['name']}: {n_out} output entries: checks PASS")
 
     out = Path(__file__).resolve().parent.parent / "build"
     out.mkdir(exist_ok=True)
@@ -837,7 +837,7 @@ if __name__ == "__main__":
     sc8 = scenarios_8x2()
     for s in sc8:
         n_out = sum(len(o) for c in s["clusters"] for o in c["out"])
-        print(f"8x2 {s['name']}: {n_out} output words: checks PASS")
+        print(f"8x2 {s['name']}: {n_out} output entries: checks PASS")
     print("wrote", write_vectors(sc8, out / "mesh_8x2_vectors.hex"))
     for s in scenarios_8x2():
         short = s["name"].split(" ")[0]

@@ -12,7 +12,7 @@
    INT4 / INT2（卡 Q6、Q8）、FP16 不在這一輪。
 2. **依據**：Eyeriss v2（Chen et al., JETCAS 2019, arXiv:1807.07928）。
    凡是規格數字，都要註明出自論文哪一節或哪個表。
-3. **不准猜**：論文沒寫的設計細節（例如 command 格式、GLB word width、20b→8b 轉換方法），
+3. **不准猜**：論文沒寫的設計細節（例如 command 格式、GLB entry width、20b→8b 轉換方法），
    一律先列成「未定義項目」並停下來問使用者，不要自己決定後直接實作。
 4. **每個 step 做完就停**，回報三件事：改了哪些檔、測試結果、未定義項目清單。
    沒有使用者確認，不要開始下一個 step。
@@ -157,7 +157,7 @@ rtl/
     pe_control.v            PE 主控。Eyeriss v2 sparse PE 是 7 級 pipeline。
                             內含兩段 CSC column read（2026-12-01 由 csc_decode.v 併入）：
                             iact 段（1 lane、sliding window）、weight 段（2 lane）；一個 request 讀一個 column，
-                            每拍吐一個 data word（row/data/gated）；空 column 不出 beat；含 dense mode。
+                            每拍吐一個 data SPad entry（row/data/gated）；空 column 不出 beat；含 dense mode。
                             做 stage 1–5，一級一拍（2026-10-14）：1 iact addr、2 iact data、
                             3 window 位置 p=k·C0U+r + weight addr、4 weight data、
                             5 psum 位址（count 累加）進 s5 暫存器 → mac_*。stage 6–7 在 pe_psum。
@@ -281,6 +281,8 @@ docs/*-reading-notes.md     論文筆記
 - 輸入空間小就窮舉（INT2: 16 case、INT4: 256 case、INT8: 65536 case、FP16 mantissa: 4096×4096）
 - 空間太大就 random + corner cases（全 0、全 1、只設 MSB、臨界值）
 - 一定要印 `PASS (n/n)` 或 `FAIL (n errors)`，方便 grep
+
+**用詞**（B50、B52）：word 只指論文的 12b count-data pair；SPad / GLB bank 的一格叫 entry；port 上一次傳輸叫 beat；一個 20b 值叫 psum（psum bank 一個 entry 放 2 個）。
 
 **改動原則**：增量修改，不要整份重寫。
 使用者偏好「在現有結構上擴充」而不是「我幫你重寫一版更好的」。

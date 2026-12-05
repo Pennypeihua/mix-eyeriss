@@ -12,7 +12,7 @@
 //             iacts into the iact banks (write runs), then
 //             psum read runs (+ write runs unless the last pass) and iact read
 //             runs together; wait until the psums are back in the banks, or
-//             (last pass) until every output word has come out off-chip
+//             (last pass) until every output entry has come out off-chip
 // Checks: off-chip outputs equal conv2d + bias in order; no noc_local
 // sim_error; no GLB read ahead of its write run (sim_stale) or same-cycle
 // read / write of one address. Random ready on the off-chip outputs, random
@@ -42,7 +42,7 @@ module cluster_conv_tb;
     localparam NI = 10;
     logic [NI-1:0] in_en = '0;
     wire  [NI-1:0] in_rdy;
-    logic [39:0]   in_word [0:NI-1];
+    logic [39:0]   in_beat [0:NI-1];
     wire  [71:0]   oc_iact_data, oc_weight_data;
     wire  [159:0]  oc_bias_data, oc_psum_data;
     wire  [3:0]    oc_psum_en;
@@ -59,11 +59,11 @@ module cluster_conv_tb;
     genvar g;
     generate
         for (g = 0; g < 3; g = g + 1) begin : g_in3
-            assign oc_iact_data[g*24 +: 24]   = in_word[g][23:0];
-            assign oc_weight_data[g*24 +: 24] = in_word[3+g][23:0];
+            assign oc_iact_data[g*24 +: 24]   = in_beat[g][23:0];
+            assign oc_weight_data[g*24 +: 24] = in_beat[3+g][23:0];
         end
         for (g = 0; g < 4; g = g + 1) begin : g_in4
-            assign oc_bias_data[g*40 +: 40] = in_word[6+g];
+            assign oc_bias_data[g*40 +: 40] = in_beat[6+g];
         end
     endgenerate
 
@@ -217,7 +217,7 @@ module cluster_conv_tb;
                     in_en[s] = 1'b0;
                 else if (!in_en[s])
                     in_en[s] = $urandom_range(99) < in_pct;
-                in_word[s] = in_en[s] ? i_mem[s][i_ptr[s]] : {$urandom, $urandom};
+                in_beat[s] = in_en[s] ? i_mem[s][i_ptr[s]] : {$urandom, $urandom};
             end
             for (s = 0; s < 4; s = s + 1)
                 if (!oc_psum_rdy[s] || oc_psum_en[s]) oc_psum_rdy[s] = $urandom_range(99) < out_pct;
@@ -261,16 +261,16 @@ module cluster_conv_tb;
     endtask
 
     task automatic run_layer();
-        integer P, be, R, E, M, sgn, isp, wsp, idcw, wdcw, c0u, c0s, n_segment, words, v, p, s, q, k;
-        logic [39:0] w40;      // output words are 40b: not through a 32b integer
+        integer P, be, R, E, M, sgn, isp, wsp, idcw, wdcw, c0u, c0s, n_segment, entries, v, p, s, q, k;
+        logic [39:0] w40;      // output entries are 40b: not through a 32b integer
         r = $fscanf(fd, " %h %h %h %h %h %h %h %h %h %h %h %h %h %h", P, be, R, E, M, sgn, isp, wsp,
-                    idcw, wdcw, c0u, c0s, n_segment, words);
+                    idcw, wdcw, c0u, c0s, n_segment, entries);
         for (p = 0; p < 12; p = p + 1) begin r = $fscanf(fd, " %h", v); listen[p*2 +: 2] = v[1:0]; end
         for (s = 0; s < 4; s = s + 1)  begin r = $fscanf(fd, " %h", v); chain[s*2 +: 2] = v[1:0]; end
         used_rows = R;
-        // dense iacts: words per segment come from cfg_c0u (vector field i_dcw must match)
+        // dense iacts: entries per segment come from cfg_c0u (vector field i_dcw must match)
         if (!isp[0] && idcw != c0u) fail($sformatf("dense i_dcw %0d != c0u %0d", idcw, c0u));
-        // dense weights: words per column come from cfg_m0 (vector field w_dcw must be ceil(M / 2))
+        // dense weights: entries per column come from cfg_m0 (vector field w_dcw must be ceil(M / 2))
         if (!wsp[0] && wdcw != (M + 1) / 2) fail($sformatf("dense w_dcw %0d != ceil(M / 2), M %0d", wdcw, M));
         for (p = 0; p < 12; p = p + 1) begin
             pe_isp[p] = isp[0];  pe_wsp[p] = wsp[0];  pe_sgn[p] = sgn[0];
@@ -280,8 +280,8 @@ module cluster_conv_tb;
         for (s = 0; s < 4; s = s + 1) begin
             passes[s*4 +: 4] = P[3:0];
             bias_en[s] = be[0];
-            cfg_psum_wr[s*CFG_W +: CFG_W] = agen(0, words);
-            cfg_psum_rd[s*CFG_W +: CFG_W] = agen(0, words);
+            cfg_psum_wr[s*CFG_W +: CFG_W] = agen(0, entries);
+            cfg_psum_rd[s*CFG_W +: CFG_W] = agen(0, entries);
         end
         // reset with the new config in place
         @(negedge clk);  rst_n = 1'b0;
@@ -332,7 +332,7 @@ module cluster_conv_tb;
     endtask
 
     initial begin
-        for (int s = 0; s < NI; s = s + 1) in_word[s] = '0;
+        for (int s = 0; s < NI; s = s + 1) in_beat[s] = '0;
         if (!$value$plusargs("vec=%s", vec_file)) vec_file = "build/cluster_conv_vectors.hex";
         if ($value$plusargs("in_pct=%d", in_pct)) ;      // off-chip input enable %, default 75
         if ($value$plusargs("out_pct=%d", out_pct)) ;    // off-chip output ready %, default 60
@@ -344,7 +344,7 @@ module cluster_conv_tb;
             r = $fscanf(fd, " %c", tag);
         end
         if (n_layers == 0) fail("no vectors run");
-        $display("%0d layers, %0d output words, %0d cycles", n_layers, n_out, n_cycles);
+        $display("%0d layers, %0d output entries, %0d cycles", n_layers, n_out, n_cycles);
         $display("PASS (%0d/%0d)", n_checked, n_checked);
         $finish;
     end

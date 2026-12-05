@@ -14,13 +14,13 @@
 //   psum (0): in -> oc combinationally (40b as is, no 20b -> 8b conversion yet),
 //             the write run is ignored, the read run still works
 //
-// Words are held, not dropped: in_ready = 0 while no write run is active.
+// Beats are held, not dropped: in_ready = 0 while no write run is active.
 // rt_* keeps data and enable stable while rt_ready = 0.
 //
 // Pass counter (psum, cfg_passes = P >= 1; B22 / B25 / U13, 2026-11-14). One
 // output tile = P write runs: run 0 writes the bias (bi_* from off-chip, or
 // zeros when cfg_bias_en = 0), runs 1..P-1 write router psums. After run P-1
-// the tile is done: router words go to oc_* (the last pass) and the next write
+// the tile is done: router beats go to oc_* (the last pass) and the next write
 // start begins a new tile with a bias run. cfg_bypass is ignored for psum
 // while P >= 1; P = 0 keeps the static bypass above. bi_ready = 1 only during a
 // bias run with cfg_bias_en = 1. The controller starts the next tile only after
@@ -34,7 +34,7 @@
 // nothing is written or read. wr_busy is high from the start to the end of the
 // run, length beat included. LEN_HDR = 0 keeps the cfg len (Step 4 / 5 TBs).
 // Simulation only: sim_len_error flags a length beat with non-zero upper bits
-// or a len above DEPTH, and a write run whose words do not end on a frame
+// or a len above DEPTH, and a write run whose beats do not end on a frame
 // boundary (the iact stream is routing beats {[23:12] count, mask} + count
 // beats, B29), so a wrong length is caught at the bank that took it.
 // Simulation only: sim_stale flags a read of an address that write run r of

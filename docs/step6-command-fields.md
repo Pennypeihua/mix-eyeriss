@@ -23,7 +23,7 @@
 - **iact bank**：每趟寫一次、讀一次。寫入 run 全部寫完才開始讀取 run，base 都是 0，所以 bank 裡只有「這一趟」的 iact。
 - **psum bank**：一個 tile 的 psum。每個 tile 先寫 bias（B25），結束後由最後一趟送到 off-chip（B27）。
 - **weight**：GLB 不存，3 條純接線（Table II），每趟從 off-chip 直接送進 PE SPad。`pe_load` 在收到下一個 weight header 之前會保留 weight（`loaded` 只在新 header 或 clear 時才清掉）；不過「跨 tile 不重送 weight」這件事還沒測過。
-- **一個 cluster 的輸出**：4 個 column，各自產生一列 output row（PE(i, j) 拿 ifmap 第 i + U·j 列）。每個 column 的 psum bank 放 ⌈M/2⌉ × E word（E = output width）。
+- **一個 cluster 的輸出**：4 個 column，各自產生一列 output row（PE(i, j) 拿 ifmap 第 i + U·j 列）。每個 column 的 psum bank 放 ⌈M/2⌉ × E 個 entry（E = output width；一個 entry 40b 放 2 個 psum）。
 
 ### 0.2 可以沿哪個維度切
 
@@ -33,7 +33,7 @@
 | tile 之間會變的 | weight、bias 值 | iact（不同的 ifmap 列） | 兩者 |
 | tile 之間不變的 | **iact** | **weight**、bias 值 | 看迴圈順序：內圈那個維度不變的資料可以留著 |
 | 不重載能省什麼 | iact 留在 GLB，每個 tile 只讀不寫 | P = 1 時 weight 留在 PE SPad，只送一次 | — |
-| 留得住的條件 | 這層全部 P 趟的 iact 都放得進一個 bank（Σ 長度 ≤ 512 word）。P = 1 只要一趟放得下 | 只有 P = 1。P ≥ 2 時每趟換一組 C，weight 本來就每趟重送 | — |
+| 留得住的條件 | 這層全部 P 趟的 iact 都放得進一個 bank（Σ 長度 ≤ 512 entry）。P = 1 只要一趟放得下 | 只有 P = 1。P ≥ 2 時每趟換一組 C，weight 本來就每趟重送 | — |
 
 不同 output **width**（E）切成好幾段的方式我不建議放進這次：PE 的 window 本來就沿著 width 滑動，width 只受 psum bank 容量限制，而依 M 切就能解決這個限制。
 
@@ -52,8 +52,8 @@ agen 的 base / stride / repeat、bias 寫入，在各選項下需要的欄位�
 所有選項都還要決定的事：
 - **最後一個 tile 不滿怎麼辦**（M 不是 tile 大小的倍數，或 output row 不是 column 數的倍數）：
   - (1) golden 檢查必須整除，command 不用多欄位；
-  - (2) command 多帶一組「最後一個 tile」的值。依 M 切要帶 m0（6b，每顆 PE 的 PE cfg 一部分）和 W（9b）；依 F 切要帶這個 tile 用到幾個 column，listen / 鏈長 / 輸出 word 數也會跟著變。
-- **輸出 word 數**：每個 tile 都是 W（非鏈終點是 0），總數 T × W，不用多欄位。
+  - (2) command 多帶一組「最後一個 tile」的值。依 M 切要帶 m0（6b，每顆 PE 的 PE cfg 一部分）和 W（9b）；依 F 切要帶這個 tile 用到幾個 column，listen / 鏈長 / 輸出 entry 數也會跟著變。
+- **輸出 entry 數**：每個 tile 都是 W（非鏈終點是 0），總數 T × W，不用多欄位。
 - **controller 等待條件**：B27 規定下一個 tile 要等最後一趟送完才開始，(a)(b)(c) 都一樣。
 
 ### 0.4 command 無法設定 iact bypass
@@ -64,18 +64,18 @@ B19 的硬體有 iact bypass（§II：iact 可以不經 GLB，直接從 off-chip
 
 | 欄位 | RTL 裡的份數 | PE 之間不同？ | cluster 之間不同？ | cluster 內不同？（bank / plane / column） | pass 之間不同？ |
 |---|---|---|---|---|---|
-| iact_sparse、wght_sparse、c0u、c0s、n_segment、m0、mode、iact_signed（PE cfg，共 25b；2026-12-02 拿掉 i_dcw 和 w_dcw：dense iact 每段 word 數直接用 c0u，dense weight 每個 column 的 word 數由 m0 算出 ceil(m0/2)） | 每顆 PE | 否 | 否 | — | 否 |
+| iact_sparse、wght_sparse、c0u、c0s、n_segment、m0、mode、iact_signed（PE cfg，共 25b；2026-12-02 拿掉 i_dcw 和 w_dcw：dense iact 每段 entry 數直接用 c0u，dense weight 每個 column 的 entry 數由 m0 算出 ceil(m0/2)） | 每顆 PE | 否 | 否 | — | 否 |
 | listen（2b） | 每顆 PE | **是** | 是（只有 8×2 的 R=11 鏈） | — | 否 |
 | chain 鏈長（2b） | 每個 PE column | — | 是（只有 R=11 鏈：3/3/3/2） | 否（4 個 column 都一樣） | 否 |
 | iact router mode（2b） | 每個 router | — | 否 | **是**（8c、8e、9c 的 3 個 plane 不同） | 否 |
 | weight router mode（1b） | 每個 router | — | 否 | 否 | 否 |
 | psum router mode（2b） | 每個 router | — | 是（跨 cluster 的鏈） | 否（4 個都一樣） | 否 |
 | 趟數 P | 每個 psum bank | — | 否 | 否 | — |
-| psum 區段長度 W（agen len） | 每個 psum bank | — | 否 | 否 | 否 |
+| psum 區段長度 W（agen len，單位 psum bank entry，= ⌈m0/2⌉ × E） | 每個 psum bank | — | 否 | 否 | 否 |
 | bias_en（bias 或 0） | 每個 psum bank | — | 是（只在跨 cluster 的鏈：非起點的 cluster 不寫 bias） | 否 | 否 |
 | 要不要做 bias run、要不要讀 psum | 每個 cluster（TB） | — | 是（跨 cluster 的鏈） | 否 | 否 |
 | 要不要寫回 psum | 每個 cluster（TB） | — | 否 | 否 | 由 P 決定（最後一趟不寫） |
-| 每個 psum bank 的輸出 word 數 | 每個 psum bank | — | 是（只有鏈的終點有輸出） | 否 | — |
+| 每個 psum bank 的輸出 entry 數 | 每個 psum bank | — | 是（只有鏈的終點有輸出） | 否 | — |
 | iact 資料流長度（iact agen len） | 每個 iact bank | — | **是** | **是** | **是**（sparse 時每趟不同） |
 | agen 的 base / stride / repeat | 每個 bank | — | 否 | 否 | 否：所有 scenario 都是 0 / 0 / 1（T = 1，見第 0 節） |
 | iact / psum bypass | 每個 bank | — | 否 | 否 | 否：都是 0（psum 改用趟數計數器；iact 見 0.4） |
@@ -90,7 +90,7 @@ B19 的硬體有 iact bypass（§II：iact 可以不經 GLB，直接從 off-chip
 - PE cfg 25b
 - P：4b，暫定
 - T（沿 M 切的 tile 數）：8b，暫定
-- W（psum 區段長度）：9b，暫定
+- W（psum 區段長度，psum bank entry 數）：9b，暫定
 - bias_en：1b
 
 **每個 cluster 一份（37b）：**
@@ -104,7 +104,7 @@ router mode 維持每個 cluster 一份（使用者決定）：表上所有 scen
 
 **鏈上角色（2b，使用者同意，編碼暫定）：** 每個 cluster 會不一樣的欄位（psum mode、要不要寫 bias、要不要讀 psum、有沒有輸出）都只跟這個 cluster 在 psum 鏈上的位置有關，所以合成一個欄位，由硬體展開：
 
-| 角色 | 角色編碼 | psum mode {out_sel, in_sel} | bias run | 讀 psum | 輸出 word 數 |
+| 角色 | 角色編碼 | psum mode {out_sel, in_sel} | bias run | 讀 psum | 輸出 entry 數 |
 |---|---|---|---|---|---|
 | 獨立（鏈只在 cluster 內） | 0 | 00 | 有（bias_en 決定 bias 或 0） | 有 | W |
 | 起點 | 1 | 10 | 有 | 有 | 0 |
@@ -126,7 +126,7 @@ router mode 維持每個 cluster 一份（使用者決定）：表上所有 scen
 
 **不放進 command，由硬體推出來：**
 - 要不要寫回：最後一趟以外都寫回。
-- 輸出 word 數：由角色和 W 推出來。
+- 輸出 entry 數：由角色和 W 推出來。
 - agen 的 base / stride / repeat、iact bypass：固定 0 / 0 / 1、0（選 (a) 之後 T ≥ 2 也一樣）。
 
 **golden 的檢查（`golden/command.py`，已實作）：**
@@ -145,7 +145,7 @@ scan chain 每個 bit 是一個 FF，所以 command 的 bit 數就是 FF 數。�
 
 | | 1 個 cluster | 8×2（16 個 cluster） |
 |---|---|---|
-| 攤平版：每個 RTL cfg port 一份（每個 cluster 880b）+ 每個 bank 的輸出 word 數 + T、P | 880 + 36 + 12 = **928** | 16 × 916 + 12 = **14,668** |
+| 攤平版：每個 RTL cfg port 一份（每個 cluster 880b）+ 每個 bank 的輸出 entry 數 + T、P | 880 + 36 + 12 = **928** | 16 × 916 + 12 = **14,668** |
 | 共用版 | 47 + 37 = **84** | 47 + 16 × 37 = **639** |
 
 因為 iact 長度改由資料流帶，兩種版本的 bit 數都跟 P 無關。

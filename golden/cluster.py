@@ -22,7 +22,7 @@
 #          psum router j -> PE(0, j) ... PE(R-1, j) -> psum router j -> bank j
 #          (write run q+1), the last pass -> off-chip (B25-B27).
 # Expected output = conv.conv2d(x, W, 1, bias): column j sends output row j,
-# per position e ceil(M/2) words {out[2k+1], out[2k]}.
+# per position e ceil(M/2) entries {out[2k+1], out[2k]}.
 #
 # Deadlock check (U17): check_deadlock() plays a send order beat by beat with
 # the rules of noc_local / pe_load / pe_top / the column chain:
@@ -44,7 +44,7 @@ import random
 from pathlib import Path
 
 from conv import conv1d, conv2d, wrap, rand_iact, rand_weight
-from glb import bias_words, check_psum_tile, check_agen, IACT, PSUM
+from glb import bias_entries, check_psum_tile, check_agen, IACT, PSUM
 from noc_local import frame, deliver
 from pe_control import row_segments
 from pe_load import encode_packet, iact_row_packets
@@ -174,7 +174,7 @@ def build(L, order="window", expect_deadlock=False):
                     rows_pkts[h] = iact_row_packets(segment_list[:E - 1 + n_segment], n_segment, L["iact_dense"])
                 if i not in w_beats:
                     w_beats[i] = encode_packet("weight", img0["w_addr"] or [0] * img0["w_n_segment"],
-                                               img0["w_data"], img0["w_fill"], L["wght_dense"], m0=img0["m0"])
+                                               img0["w_data"], img0["w_n_entry"], L["wght_dense"], m0=img0["m0"])
         # iact streams: window by window, rows of a router ascending
         i_streams = [[] for _ in range(N_IACT_ROUTERS)]
         i_order = [[] for _ in range(N_IACT_ROUTERS)]
@@ -210,9 +210,9 @@ def build(L, order="window", expect_deadlock=False):
     ref = conv2d(x, W, 1, bias=L["bias"], layer="cluster")
     for j in range(COLS):                                           # chain == conv2d
         assert psum[j] == [ref[m][j] for m in range(M)], j
-    words = -(-M // 2) * E
-    check_psum_tile([words * 2] * COLS)
-    check_agen(PSUM["depth"], 0, words, 0, 1)
+    entries = -(-M // 2) * E
+    check_psum_tile([entries * 2] * COLS)
+    check_agen(PSUM["depth"], 0, entries, 0, 1)
     out = []
     for j in range(COLS):
         col = []
@@ -220,22 +220,22 @@ def build(L, order="window", expect_deadlock=False):
             v = [ref[m][j][e] for m in range(M)] + [0] * (M % 2)
             col += [(v[2 * k] & PSUM_LANE) | ((v[2 * k + 1] & PSUM_LANE) << 20) for k in range(len(v) // 2)]
         out.append(col)
-    bias = [bias_words(L["bias"], M, E) if L["bias"] else [] for _ in range(COLS)]
+    bias = [bias_entries(L["bias"], M, E) if L["bias"] else [] for _ in range(COLS)]
     cfg = dict(P=P, bias_en=int(bool(L["bias"])), R=R, E=E, M=M, iact_signed=int(L["iact_signed"]),
                i_sparse=int(not L["iact_dense"]), w_sparse=int(not L["wght_dense"]),
                i_dcw=C0 if L["iact_dense"] else 0, w_dcw=-(-M // 2) if L["wght_dense"] else 0,
-               c0u=C0, c0s=C0 * S, n_segment=n_segment, words=words, listen=listen, chain=[R] * COLS)
+               c0u=C0, c0s=C0 * S, n_segment=n_segment, entries=entries, listen=listen, chain=[R] * COLS)
     return dict(cfg=cfg, bias=bias, passes=passes, out=out)
 
 
 # -----------------------------------------------------------------------------
 # tb/cluster/cluster_conv_tb.v vectors (hex):
 #   L <P> <bias_en> <R> <E> <M> <iact_signed> <i_sparse> <w_sparse> <i_dcw> <w_dcw>
-#     <c0u> <c0s> <n_segment> <psum words per bank> <listen × 12> <chain length × 4>
-#   4 lines   bias stream per psum bank:  <n> <words>
+#     <c0u> <c0s> <n_segment> <psum entries per bank> <listen × 12> <chain length × 4>
+#   4 lines   bias stream per psum bank:  <n> <entries>
 #   per pass:  Q, then 3 lines weight stream per weight router, 3 lines iact
 #              stream per iact bank (routing beats included): <n> <beats>
-#   4 lines   expected off-chip output per psum bank: <n> <words>
+#   4 lines   expected off-chip output per psum bank: <n> <entries>
 #   E
 # -----------------------------------------------------------------------------
 def _mutate(v, kind):
@@ -261,7 +261,7 @@ def write_vectors(layers, path, chain_override=None, mutate=None, order="window"
             chain = chain_override or c["chain"]
             f.write("L " + " ".join(f"{c[k]:x}" for k in (
                 "P", "bias_en", "R", "E", "M", "iact_signed", "i_sparse", "w_sparse", "i_dcw", "w_dcw",
-                "c0u", "c0s", "n_segment", "words"))
+                "c0u", "c0s", "n_segment", "entries"))
                 + " " + " ".join(f"{s:x}" for s in c["listen"]) + " " + " ".join(f"{s:x}" for s in chain) + "\n")
             for s in v["bias"]:
                 f.write(f"{len(s):x} " + " ".join(f"{w:x}" for w in s) + "\n")
@@ -291,7 +291,7 @@ if __name__ == "__main__":
         v = build(L)
         n_i = [sum(len(s) for s in p["i_streams"]) for p in v["passes"]]
         print(f"{name}: P={L['P']} R={L['R']} M={L['M']}, iact beats per pass {n_i}, "
-              f"{sum(len(o) for o in v['out'])} output words: chain == conv2d, rules (a)(b): PASS")
+              f"{sum(len(o) for o in v['out'])} output entries: chain == conv2d, rules (a)(b): PASS")
     out = Path(__file__).resolve().parent.parent / "build"
     out.mkdir(exist_ok=True)
     print("wrote", write_vectors([dense, sparse], out / "cluster_conv_vectors.hex"))

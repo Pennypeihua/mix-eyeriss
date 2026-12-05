@@ -22,7 +22,7 @@
 #           horizontally, otherwise the other column gets it twice.
 #   handshake  a transfer needs e && r in the same cycle. A multicast fires on
 #           all its dsts together: dst enable = e && route && (all routed dsts
-#           ready), so a stalled dst cannot make the others take a word twice.
+#           ready), so a stalled dst cannot make the others take a beat twice.
 #   comb    no registers; dst data = 0 when no src is enabled (AND-OR mux).
 #   conflict  no arbitration: two srcs firing into one dst is illegal traffic,
 #           the configuration has to prevent it; dst data is then their OR.
@@ -103,21 +103,21 @@ def legal_src_sets(kind: str, mode: int):
             yield bits
 
 
-def stream_case(kind: str, mode: int, src_mask: int, n_words: int, rng):
-    """Source words and what each dst must receive, in order."""
+def stream_case(kind: str, mode: int, src_mask: int, n_beats: int, rng):
+    """Source beats and what each dst must receive, in order."""
     k = KINDS[kind]
     masks = route_masks(kind, mode)
-    src_words, n_sent = [], []
-    dst_words = [[] for _ in k["dst"]]
+    src_beats, n_sent = [], []
+    dst_beats = [[] for _ in k["dst"]]
     for i in range(len(k["src"])):
-        words = [rng.getrandbits(k["width"]) for _ in range(n_words)] if src_mask >> i & 1 else []
-        src_words.append(words)
-        n_sent.append(len(words) if masks[i] else 0)
+        beats = [rng.getrandbits(k["width"]) for _ in range(n_beats)] if src_mask >> i & 1 else []
+        src_beats.append(beats)
+        n_sent.append(len(beats) if masks[i] else 0)
         if masks[i]:
             for j in range(len(k["dst"])):
                 if masks[i] >> j & 1:
-                    dst_words[j] += words
-    return src_words, n_sent, dst_words
+                    dst_beats[j] += beats
+    return src_beats, n_sent, dst_beats
 
 
 # -----------------------------------------------------------------------------
@@ -252,7 +252,7 @@ def check_no_comb_loop(kind: str, modes=None, routes=None, dims=(ROWS, COLS)):
 
 
 def mesh_delivery(kind: str, mode: int, origin):
-    """One word from the GLB of cluster origin, all routers in the same mode."""
+    """One beat from the GLB of cluster origin, all routers in the same mode."""
     return mesh_walk(kind, mode, [origin])
 
 
@@ -275,8 +275,8 @@ def expected_clusters(kind: str, mode: int, origin):
 #     <exp src_rdy> <exp dst_en> <exp dst_data 0..N-1> <conflict>
 # Closed-loop stream:
 #   S <mode> <src_mask> <ready pct> <stall dst + 1, 0 = none> <stall cycles>
-#     per src: <n_words> <n_sent> <words...>
-#     per dst: <n_words> <words...>
+#     per src: <n_beats> <n_sent> <beats...>
+#     per dst: <n_beats> <beats...>
 # E (end of file)
 # -----------------------------------------------------------------------------
 def write_rtl_vectors(kind: str, out_dir, seed=0):
@@ -301,9 +301,9 @@ def write_rtl_vectors(kind: str, out_dir, seed=0):
                 stalls = [(100, 0, 0), (50, 0, 0), (15, 0, 0)]
                 stalls += [(100, j + 1, 25) for j in range(n)] + [(60, j + 1, 25) for j in range(n)]
                 for pct, stall_dst, stall_len in stalls:
-                    words, sent, dst = stream_case(kind, mode, src_mask, 20, rng)
+                    beats, sent, dst = stream_case(kind, mode, src_mask, 20, rng)
                     f.write(f"S {mode:x} {src_mask:x} {pct:x} {stall_dst:x} {stall_len:x}\n")
-                    for w, c in zip(words, sent):
+                    for w, c in zip(beats, sent):
                         f.write(f"{len(w):x} {c:x} " + " ".join(f"{v:x}" for v in w) + "\n")
                     for w in dst:
                         f.write(f"{len(w):x} " + " ".join(f"{v:x}" for v in w) + "\n")

@@ -50,7 +50,7 @@ module glb_mem #(
         #0;
         if (re && we && raddr == waddr) rdata <= {WIDTH{1'bx}};
         if ((re && raddr >= DEPTH) || (we && waddr >= DEPTH))
-            $fatal(1, "glb_mem: address outside the %0d-word bank", DEPTH);
+            $fatal(1, "glb_mem: address outside the %0d-entry bank", DEPTH);
     end
 `endif
 

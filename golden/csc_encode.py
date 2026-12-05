@@ -12,11 +12,11 @@
 #                      final end (Fig. 16: 8 columns -> 9 addresses). Column c
 #                      is data[addr[c] : addr[c+1]]. An all-zero column repeats
 #                      the next start address.
-#   - count = 4b, data = 8b, one count-data pair = one 12b data-SPad word.
+#   - count = 4b, data = 8b, one count-data pair = one 12b word (§IV-A).
 #   - iact and weight use the same run-length count. (OpenEye uses an absolute
 #     index for iacts instead; we do not follow that.)
-#   - SIMD = 2 weight words (§IV-B): 24b = two 12b pairs; a column with an odd
-#     number of non-zeros pads the second 12b of its last word with zero. The
+#   - SIMD = 2 weight entries (§IV-B): 24b = two 12b pairs; a column with an odd
+#     number of non-zeros pads the second 12b of its last entry with zero. The
 #     PE clock-gates the second MAC on an all-zero count-data pair.
 #   - Dense mode (§IV-A, end): address SPads unused, count fixed to 0
 #     -> csc_encode_columns(..., dense=True) stores every value with count 0.
@@ -27,14 +27,14 @@
 #     placeholder entry (data=0, count=15) per 16 zeros. The decoder needs no
 #     special case. Trailing zeros at the end of a column need no entry.
 #   - 12b word layout {count[3:0], data[7:0]} (count in MSBs), see pack_word.
-#     24b weight word: lane 0 (earlier entry) in [11:0], lane 1 in [23:12].
+#     24b weight entry: lane 0 (earlier entry) in [11:0], lane 1 in [23:12].
 #   - SPad images store only the column START addresses, not the final end:
-#     the last column ends at the data SPad fill count, which the PE knows from
+#     the last column ends at the data SPad entry count n_entry, which the PE knows from
 #     loading. Reason: a full 16-entry iact data SPad has end = 16, which does
-#     not fit the 4b iact addr word (Fig. 17: 9×4b). Same rule for weights so
+#     not fit the 4b iact addr entry (Fig. 17: 9×4b). Same rule for weights so
 #     16 columns fit the 16-entry weight addr SPad.
 #     Constraint (mapper must guarantee, asserted below): every stored start
-#     address fits the addr word, i.e. no empty iact segment starts at 16.
+#     address fits the addr entry, i.e. no empty iact segment starts at 16.
 
 from dataclasses import dataclass, field
 
@@ -91,7 +91,7 @@ PAIR_BITS = COUNT_BITS + DATA_BITS
 
 
 def pack_word(data: int, count: int) -> int:
-    """One 12b data-SPad word: {count[3:0], data[7:0]}, data as 8b two's complement."""
+    """One 12b word (count-data pair): {count[3:0], data[7:0]}, data as 8b two's complement."""
     assert 0 <= count < 1 << COUNT_BITS
     assert -(1 << (DATA_BITS - 1)) <= data < 1 << DATA_BITS
     return (count << DATA_BITS) | (data & ((1 << DATA_BITS) - 1))
@@ -100,8 +100,8 @@ def pack_word(data: int, count: int) -> int:
 # -----------------------------------------------------------------------------
 # SPad images (what is actually written into the PE scratchpads)
 #   starts : addr SPad contents, one START address per column (no final end)
-#   words  : data SPad contents
-#   fill   : # of data SPad words written = end of the last column
+#   entries : data SPad contents
+#   n_entry : # of data SPad entries written = end of the last column
 # Sizes: Eyeriss v2 Fig. 17 / Table IV.
 # -----------------------------------------------------------------------------
 IACT_ADDR_DEPTH, IACT_ADDR_BITS, IACT_DATA_DEPTH = 9, 4, 16
@@ -121,21 +121,21 @@ def padded_pairs(csc: CSC, lanes: int = SIMD) -> int:
 
 
 def _spad_image(csc: CSC, lanes: int, addr_depth: int, addr_bits: int, data_depth: int):
-    starts, words = [], []
+    starts, entries = [], []
     for c in range(csc.n_cols):
         lo, hi = csc.col_range(c)
         pairs = [pack_word(csc.data[k], csc.count[k]) for k in range(lo, hi)]
         pairs += [0] * (-len(pairs) % lanes)            # §IV-B zero padding
-        starts.append(len(words))
+        starts.append(len(entries))
         for w in range(0, len(pairs), lanes):
-            words.append(sum(p << (PAIR_BITS * i) for i, p in enumerate(pairs[w:w + lanes])))
+            entries.append(sum(p << (PAIR_BITS * i) for i, p in enumerate(pairs[w:w + lanes])))
     if len(starts) > addr_depth:
         raise SpadLimitError(f"{len(starts)} columns > addr SPad depth {addr_depth}")
-    if len(words) > data_depth:
-        raise SpadLimitError(f"{len(words)} words > data SPad depth {data_depth}")
+    if len(entries) > data_depth:
+        raise SpadLimitError(f"{len(entries)} entries > data SPad depth {data_depth}")
     if any(s >= 1 << addr_bits for s in starts):
-        raise SpadLimitError(f"start address {max(starts)} does not fit {addr_bits}b addr word")
-    return starts, words, len(words)
+        raise SpadLimitError(f"start address {max(starts)} does not fit {addr_bits}b addr entry")
+    return starts, entries, len(entries)
 
 
 def iact_spad_image(csc: CSC):
@@ -144,7 +144,7 @@ def iact_spad_image(csc: CSC):
 
 
 def weight_spad_image(csc: CSC):
-    """weight addr SPad (16×7b) + weight data SPad (96×24b, SIMD = 2), addresses in words."""
+    """weight addr SPad (16×7b) + weight data SPad (96×24b, SIMD = 2), addresses in entries."""
     return _spad_image(csc, SIMD, WGHT_ADDR_DEPTH, WGHT_ADDR_BITS, WGHT_DATA_DEPTH)
 
 
@@ -175,11 +175,11 @@ if __name__ == "__main__":
     print("Fig. 16 example: PASS (1/1)")
 
     # Fig. 16 as a SIMD-2 weight SPad image: per-column non-zeros 2,3,1,0,1,2,0,3
-    # -> padded to 2,4,2,0,2,2,0,4 pairs -> 1,2,1,0,1,1,0,2 words
-    starts, words, fill = weight_spad_image(enc)
-    assert starts == [0, 1, 3, 4, 4, 5, 6, 6] and fill == 8, (starts, fill)
-    assert words[2] == pack_word(_e, 1)              # column 1's last word: e + zero pad
-    assert words[0] == pack_word(_a, 1) | pack_word(_b, 0) << PAIR_BITS
+    # -> padded to 2,4,2,0,2,2,0,4 pairs -> 1,2,1,0,1,1,0,2 entries
+    starts, entries, n_entry = weight_spad_image(enc)
+    assert starts == [0, 1, 3, 4, 4, 5, 6, 6] and n_entry == 8, (starts, n_entry)
+    assert entries[2] == pack_word(_e, 1)              # column 1's last entry: e + zero pad
+    assert entries[0] == pack_word(_a, 1) | pack_word(_b, 0) << PAIR_BITS
     print("Fig. 16 weight SPad image: PASS (1/1)")
 
     # count overflow: 20-row column, only the last element non-zero

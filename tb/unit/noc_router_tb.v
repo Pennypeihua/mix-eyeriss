@@ -11,7 +11,7 @@
 //
 // S lines (closed loop): sources driven by the router's ready, random dst
 // readys plus a long stall on one dst. Every dst must receive exactly the
-// golden word list in order (nothing lost, nothing twice); routed srcs must
+// golden beat list in order (nothing lost, nothing twice); routed srcs must
 // send everything, srcs without a route must send nothing; legal traffic must
 // never trip the conflict monitor; dst enable without ready is an error (a
 // multicast fires on all its dsts together).
@@ -45,7 +45,7 @@
 module noc_router_tb;
 
     localparam N = `N_PORTS, W = `WIDTH, M_W = `M_W;
-    localparam MAX_WORDS = 256, TIMEOUT = 2000000;
+    localparam MAX_BEATS = 256, TIMEOUT = 2000000;
 
     logic clk = 1'b0;
     always #5 clk = ~clk;
@@ -73,7 +73,7 @@ module noc_router_tb;
     // ---------------------------------------------------------------- vectors
     string  vec_file;
     integer fd, r, n_checked = 0, n_err = 0;
-    integer n_cyc = 0, n_illegal = 0, n_streams = 0, n_stream_words = 0;
+    integer n_cyc = 0, n_illegal = 0, n_streams = 0, n_stream_beats = 0;
     logic [7:0] tag;
 
     // the first error ends the run
@@ -117,8 +117,8 @@ module noc_router_tb;
     endtask
 
     // ---------------------------------------------- S: one closed-loop stream
-    logic [W-1:0] s_mem [0:N-1][0:MAX_WORDS-1];
-    logic [W-1:0] d_mem [0:N-1][0:MAX_WORDS-1];
+    logic [W-1:0] s_mem [0:N-1][0:MAX_BEATS-1];
+    logic [W-1:0] d_mem [0:N-1][0:MAX_BEATS-1];
     integer s_n [0:N-1], s_sent_exp [0:N-1], d_n [0:N-1];
     integer s_ptr [0:N-1], d_ptr [0:N-1];
 
@@ -168,11 +168,11 @@ module noc_router_tb;
                 if (dst_enable[j] && dst_ready[j]) begin
                     got = dst_data[j*W +: W];
                     if (d_ptr[j] >= d_n[j])
-                        fail($sformatf("mode %0d mask %b dst %0d: extra word %h (repeated?)", m, src_mask[N-1:0], j, got));
+                        fail($sformatf("mode %0d mask %b dst %0d: extra beat %h (repeated?)", m, src_mask[N-1:0], j, got));
                     else if (got !== d_mem[j][d_ptr[j]])
-                        fail($sformatf("mode %0d mask %b dst %0d word %0d: got %h exp %h", m, src_mask[N-1:0], j, d_ptr[j], got, d_mem[j][d_ptr[j]]));
+                        fail($sformatf("mode %0d mask %b dst %0d beat %0d: got %h exp %h", m, src_mask[N-1:0], j, d_ptr[j], got, d_mem[j][d_ptr[j]]));
                     d_ptr[j] = d_ptr[j] + 1;
-                    n_stream_words = n_stream_words + 1;
+                    n_stream_beats = n_stream_beats + 1;
                 end
             for (i = 0; i < N; i = i + 1)
                 if (src_enable[i] && src_ready[i]) begin
@@ -211,8 +211,8 @@ module noc_router_tb;
             else fail($sformatf("bad tag %c", tag));
             r = $fscanf(fd, " %c", tag);
         end
-        $display("%s: %0d cycles (%0d illegal), %0d streams, %0d words received",
-                 `KIND, n_cyc, n_illegal, n_streams, n_stream_words);
+        $display("%s: %0d cycles (%0d illegal), %0d streams, %0d beats received",
+                 `KIND, n_cyc, n_illegal, n_streams, n_stream_beats);
         if (n_cyc + n_streams == 0) fail("no vectors run");
         if (n_err == 0) $display("PASS (%0d/%0d)", n_checked, n_checked);
         else            $display("FAIL (%0d errors)", n_err);

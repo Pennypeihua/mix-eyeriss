@@ -120,7 +120,7 @@ def map_pe(x, W, m0: int, c0: int, s: int, u: int, iact_signed: bool,
         got = [wrap(v) for v in psums_from_ops(ops, m0, iact_signed)]
         assert got == [ref[m][e] for m in range(m0)], f"window {e}: op stream != conv1d"
     return PEMapping(m0, c0, s, u, iact_signed, x, W, windows, loads, ref,
-                     n_pairs, [img["i_fill"] for img, _ in windows])
+                     n_pairs, [img["i_n_entry"] for img, _ in windows])
 
 
 def write_vectors(mappings, out_dir, name="pe_map", seed=0):

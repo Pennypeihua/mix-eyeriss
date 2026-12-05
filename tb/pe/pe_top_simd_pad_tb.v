@@ -3,7 +3,7 @@
 
 // -----------------------------------------------------------------------------
 // pe_top_simd_pad_tb : SIMD pad lane (Eyeriss v2 §IV-B). Every weight column
-// has an odd number of non-zeros, so its last 24b word ends in the all-zero
+// has an odd number of non-zeros, so its last 24b entry ends in the all-zero
 // pad pair. The pad must not touch the psum SPad: every window's psum_out
 // must equal conv1d (golden/conv.py) + psum_in, and a monitor checks that a
 // MAC beat with lane 1 gated neither reads (stage 6) nor writes (stage 7)
@@ -233,13 +233,13 @@ module pe_top_simd_pad_tb;
                 read_row();
                 // per-layer config (all windows of a row share it)
                 wght_sparse_en = c_wsp;
-                // dense weights: words per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
+                // dense weights: entries per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
                 if (!c_wsp && c_wdcw != (c_m0 + 1) / 2) begin
                     $display("ERROR row %0d: dense w_dcw %0d != ceil(m0 / 2), m0 %0d", n_rows, c_wdcw, c_m0);
                     n_err = n_err + 1;
                 end
                 iact_sparse_en = w_isp;
-                // dense iacts: words per segment come from cfg_c0u (vector field i_dcw must match)
+                // dense iacts: entries per segment come from cfg_c0u (vector field i_dcw must match)
                 if (!w_isp && w_idcw != c_c0u) begin
                     $display("ERROR row %0d: dense i_dcw %0d != c0u %0d", n_rows, w_idcw, c_c0u);
                     n_err = n_err + 1;

@@ -76,7 +76,7 @@ module glb_mem_tb;
             n_checked = n_checked + 1;
             if (rdata !== last_read) fail($sformatf("rdata changed without re: %h -> %h", last_read, rdata));
         end else if (ire != 0) begin
-            have_read = 1'b0;                          // read of an unwritten word
+            have_read = 1'b0;                          // read of an unwritten entry
         end
     endtask
 

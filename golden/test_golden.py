@@ -49,14 +49,14 @@ class Fig16(unittest.TestCase):
 
     def test_simd_pad(self):
         # §IV-B: odd columns (1: c d e, 2: f, 4: g, 7: j k l) get an all-zero pair
-        starts, words, fill = weight_spad_image(csc_encode(FIG16_MAT))
+        starts, entries, n_entry = weight_spad_image(csc_encode(FIG16_MAT))
         self.assertEqual(starts, [0, 1, 3, 4, 4, 5, 6, 6])
-        self.assertEqual(fill, 8)
-        self.assertEqual(words[2] >> PAIR_BITS, 0)                   # e + pad
-        self.assertEqual(words[2], pack_word(5, 1))
+        self.assertEqual(n_entry, 8)
+        self.assertEqual(entries[2] >> PAIR_BITS, 0)                   # e + pad
+        self.assertEqual(entries[2], pack_word(5, 1))
         self.assertEqual(padded_pairs(csc_encode(FIG16_MAT)), 16)    # 12 non-zeros + 4 pads
         gated = [lane[2] for c in range(8)
-                 for _, lanes in column_beats(starts, words, fill, 2, c) for lane in lanes]
+                 for _, lanes in column_beats(starts, entries, n_entry, 2, c) for lane in lanes]
         self.assertEqual(sum(gated), 4)
 
 
@@ -75,8 +75,8 @@ class CSC(unittest.TestCase):
         enc = csc_encode_columns([[0, 4, 0], [0, 0, 6]])
         self.assertEqual(enc.addr, [0, 1, 2])
         self.assertEqual(enc.count, [1, 2])
-        starts, words, fill = iact_spad_image(enc)
-        self.assertEqual((starts, fill), ([0, 1], 2))
+        starts, entries, n_entry = iact_spad_image(enc)
+        self.assertEqual((starts, n_entry), ([0, 1], 2))
 
     def test_spad_overflow_raises(self):
         with self.assertRaises(SpadLimitError):
@@ -169,11 +169,11 @@ class PEMapping(unittest.TestCase):
         x = [[1] * 9 for _ in range(3)]
         W = [[[1] * 5 for _ in range(3)] for _ in range(2)]
         check_shape(2, 3, 5, 4)
-        with self.assertRaisesRegex(PEMappingError, "24 words > data SPad depth 16"):
+        with self.assertRaisesRegex(PEMappingError, "24 entries > data SPad depth 16"):
             map_pe(x, W, 2, 3, 5, 4, iact_signed=True, iact_dense=True)
-        with self.assertRaisesRegex(PEMappingError, "24 words"):           # all non-zero, sparse
+        with self.assertRaisesRegex(PEMappingError, "24 entries"):           # all non-zero, sparse
             map_pe(x, W, 2, 3, 5, 4, iact_signed=True)
-        # sparse iacts that store <= 16 words fit: not truncated, all kept
+        # sparse iacts that store <= 16 entries fit: not truncated, all kept
         sp = [[1, 0, 0, 0, 1, 0, 0, 0, 1] for _ in range(3)]
         m = map_pe(sp, W, 2, 3, 5, 4, iact_signed=True)
         self.assertEqual(m.ref, conv1d(sp, W, 4))

@@ -21,8 +21,8 @@
 //     [0] iact_sparse  [1] wght_sparse  [6:2] c0u  [11:7] c0s  [15:12] n_segment
 //     [21:16] m0  [23:22] mode  [24] iact_signed  [28:25] P  [36:29] T
 //     [45:37] W  [46] bias_en
-//     (2026-12-02, no separate fields: dense iacts take c0u words per
-//     segment, dense weights ceil(m0 / 2) words per column)
+//     (2026-12-02, no separate fields: dense iacts take c0u entries per
+//     segment, dense weights ceil(m0 / 2) entries per column)
 //   cluster k at G_W + k*C_W (C_W = 37):
 //     [23:0] listen (2b per PE)  [29:24] iact mode (2b per plane)
 //     [32:30] weight mode (1b per plane)  [34:33] chain length  [36:35] role
@@ -45,10 +45,10 @@
 //       RUN   iact read runs on every bank, psum read runs on the clusters that
 //             read psum, psum write runs too unless it is the last pass; wait
 //             until the psum runs are done, or (last pass) until every psum
-//             read is done and every output bank has sent W words off-chip
+//             read is done and every output bank has sent W entries off-chip
 //   then done = 1 until the next start.
 // Off-chip streams come from outside (Step 6 scope A); the controller only
-// watches the output handshakes to count words.
+// watches the output handshakes to count entries.
 //
 // Reference: golden/command.py
 // -----------------------------------------------------------------------------
@@ -180,7 +180,7 @@ module controller #(
     assign done = state == S_DONE;
     assign weight_req = state == S_WGT_W;
 
-    // output words per psum bank in this tile
+    // output entries per psum bank in this tile
     reg [W_W-1:0] out_cnt [0:NC*4-1];
 
     // ---------------------------------------------------------- per cluster

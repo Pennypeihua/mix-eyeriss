@@ -28,9 +28,9 @@
 // 24b weight data SPad entry). Wider SIMD for INT4 / INT2 is Q6 / Q8.
 `define SIMD        2
 
-// SETTLED (2026-10-13) -- psum word = 20b, Eyeriss v2 Fig. 17 (32 × 20b).
+// SETTLED (2026-10-13) -- one psum = 20b, Eyeriss v2 Fig. 17 (32 × 20b).
 // INT accumulates in 20b two's complement (paper baseline); Q2-c: FP16
-// accumulates in FP16 (16b), which fits the same word.
+// accumulates in FP16 (16b), which fits the same 20b.
 `define PSUM_W      20
 `define PSUM_DEPTH  32
 
@@ -40,7 +40,7 @@
 `define ROW_W       6
 
 // SETTLED -- MAC operand container (mult_16x16_dnc): 1x FP16 / 2x INT8 /
-// 4x INT4 / 8x INT2 per 16b word
+// 4x INT4 / 8x INT2 per 16b operand
 `define OPND_W      16
 
 // SETTLED (2026-10-14) -- mac_top interface: a / b operand containers, product

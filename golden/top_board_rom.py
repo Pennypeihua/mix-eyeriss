@@ -4,7 +4,7 @@ Reads  build/top_1x1_vectors.hex (golden/command.py, write_vectors; the file
        tb/top/top_conv_tb.v uses)
 Writes rtl/board/top_board_rom.v  (generated, do not edit)
 
-The ROM holds no values of its own: every command, input word, weight pass size
+The ROM holds no values of its own: every command, input beat, weight pass size
 and expected output is copied from the golden vector file.
 
   layer table (per layer)  rs, command (CMD_W bits), and cumulative end indices:
@@ -12,8 +12,8 @@ and expected output is copied from the golden vector file.
                            in passes), out_end (4 psum banks)
   in_rom  s = 0..9         iact 0-2 (24b), weight 3-5 (24b), bias 6-9 (40b),
                            all layers back to back
-  ck_rom  w = 0..2         words per pass of weight stream w (DMA model, B45)
-  out_rom o = 0..3         expected words of psum bank o, in order
+  ck_rom  w = 0..2         beats per pass of weight stream w (DMA model, B45)
+  out_rom o = 0..3         expected beats of psum bank o, in order
 
 Run from the repo root:  python golden/top_board_rom.py
 """
@@ -143,7 +143,7 @@ def main():
     out = ROOT / "rtl" / "board" / "top_board_rom.v"
     out.parent.mkdir(exist_ok=True)
     out.write_text("\n".join(v))
-    print(f"{out}: {len(layers)} layers, {nb} command bits, input words {[len(x) for x in ins]}, "
+    print(f"{out}: {len(layers)} layers, {nb} command bits, input beats {[len(x) for x in ins]}, "
           f"passes {[len(x) for x in cks]}, outputs {[len(x) for x in outs]}")
 
 

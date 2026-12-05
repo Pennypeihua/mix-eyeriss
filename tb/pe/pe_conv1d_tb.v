@@ -84,9 +84,9 @@ module pe_conv1d_tb;
     integer fd, r, k, i;
     logic [7:0] tag;
     integer n_rows, n_win, n_ops_total, n_err, n_psum_checked;
-    integer c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wnc, c_wfill, c_wdcw;
+    integer c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wnc, c_w_n_entry, c_wdcw;
     integer c_c0u, c_c0s, c_n_segment, n_wa, n_wd;
-    integer w_isp, w_inc, w_ifill, w_idcw, n_ia, n_id, n_ops;
+    integer w_isp, w_inc, w_i_n_entry, w_idcw, n_ia, n_id, n_ops;
     integer load_cycles, compute_cycles;
 
     logic [3:0]  q_ia [16];
@@ -133,7 +133,7 @@ module pe_conv1d_tb;
         for (k = 0; k < c_m0; k = k + 1) begin r = $fscanf(fd, " %h", v0); e_psum[k] = v0[PSUM_W-1:0]; end
     endtask
 
-    // full reload: iact addr + data SPads written in parallel, one word per cycle
+    // full reload: iact addr + data SPads written in parallel, one entry per cycle
     task automatic load_iacts();
         for (k = 0; k < n_ia || k < n_id; k = k + 1) begin
             ia_we = k < n_ia; ia_waddr = k[3:0]; ia_wdata = q_ia[k % 16];
@@ -256,14 +256,14 @@ module pe_conv1d_tb;
 
         while (!$feof(fd)) begin
             r = $fscanf(fd, " %c %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h", tag,
-                        c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wnc, c_wfill, c_wdcw,
+                        c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wnc, c_w_n_entry, c_wdcw,
                         c_c0u, c_c0s, c_n_segment, n_wa, n_wd);
             if (r == 16 && tag == "R") begin
                 // weights: once per row
                 load_weights();
-                wght_sparse_en = c_wsp; wpkt_n_segment = c_wnc; wpkt_n_entry = c_wfill;
+                wght_sparse_en = c_wsp; wpkt_n_segment = c_wnc; wpkt_n_entry = c_w_n_entry;
                 cfg_m0 = c_m0;
-                // dense weights: words per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
+                // dense weights: entries per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
                 if (!c_wsp && c_wdcw != (c_m0 + 1) / 2) begin
                     $display("ERROR row %0d: dense w_dcw %0d != ceil(m0 / 2), m0 %0d", n_rows, c_wdcw, c_m0);
                     n_err = n_err + 1;
@@ -271,15 +271,15 @@ module pe_conv1d_tb;
                 cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_segment = c_n_segment;
 
                 for (int e = 0; e < c_E; e = e + 1) begin
-                    r = $fscanf(fd, " %c %h %h %h %h %h %h %h", tag, w_isp, w_inc, w_ifill,
+                    r = $fscanf(fd, " %c %h %h %h %h %h %h %h", tag, w_isp, w_inc, w_i_n_entry,
                                 w_idcw, n_ia, n_id, n_ops);
                     read_window();
                     load_iacts();                           // full reload (v1)
                     iact_sparse_en = w_isp;
-                    sw_newest = w_inc - 1; sw_tail = w_ifill % 16;
+                    sw_newest = w_inc - 1; sw_tail = w_i_n_entry % 16;
                     sw_full = 0;
-                    if (w_isp && w_inc > 0 && w_ifill - q_ia[w_inc - 1] == 16) sw_full[w_inc - 1] = 1'b1;
-                    // dense iacts: words per segment come from cfg_c0u (vector field i_dcw must match)
+                    if (w_isp && w_inc > 0 && w_i_n_entry - q_ia[w_inc - 1] == 16) sw_full[w_inc - 1] = 1'b1;
+                    // dense iacts: entries per segment come from cfg_c0u (vector field i_dcw must match)
                     if (!w_isp && w_idcw != c_c0u) begin
                         $display("ERROR window %0d: dense i_dcw %0d != c0u %0d", n_win, w_idcw, c_c0u);
                         n_err = n_err + 1;

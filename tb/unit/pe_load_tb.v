@@ -10,7 +10,7 @@
 //
 // Per packet: beats arrive with random gaps, the write enable `en` is
 // randomly dropped (the PE is computing), every SPad write is captured into a
-// model array; when `loaded` rises the arrays, pkt_n_segment and fill must match.
+// model array; when `loaded` rises the arrays, pkt_n_segment and pkt_n_entry must match.
 // iact: the next header is only taken after `clear` (packet consumed).
 //
 // Vector file format: see golden/pe_load.py. Generate: python golden/pe_load.py
@@ -19,10 +19,10 @@
 module pe_load_tb;
 
 `ifdef WEIGHT
-    localparam IACT = 0, NSEGMENT_W = 5, FILL_W = 7, ADDR_W = 7, ADDR_AW = 4, ENTRY_W = 24, DATA_AW = 7;
+    localparam IACT = 0, NSEGMENT_W = 5, NENTRY_W = 7, ADDR_W = 7, ADDR_AW = 4, ENTRY_W = 24, DATA_AW = 7;
     localparam string KIND = "weight";
 `else
-    localparam IACT = 1, NSEGMENT_W = 4, FILL_W = 5, ADDR_W = 4, ADDR_AW = 4, ENTRY_W = 12, DATA_AW = 4;
+    localparam IACT = 1, NSEGMENT_W = 4, NENTRY_W = 5, ADDR_W = 4, ADDR_AW = 4, ENTRY_W = 12, DATA_AW = 4;
     localparam string KIND = "iact";
 `endif
 
@@ -49,7 +49,7 @@ module pe_load_tb;
     logic [DATA_AW-1:0]  data_waddr;
     logic [ENTRY_W-1:0]   data_wdata;
     logic [NSEGMENT_W-1:0]     pkt_n_segment;
-    logic [FILL_W-1:0]   pkt_n_entry;
+    logic [NENTRY_W-1:0]   pkt_n_entry;
     logic                loaded, load_idle, pkt_done;
     logic                drop = 1'b0;
     logic [3:0]          cfg_n_segment = 4'd1;
@@ -80,7 +80,7 @@ module pe_load_tb;
     string  vec_file;
     integer fd, r, k;
     logic [7:0] tag;
-    integer c_dense, c_nbeats, c_n_segment, c_fill, c_naddr, c_m0;
+    integer c_dense, c_nbeats, c_n_segment, c_n_entry, c_naddr, c_m0;
     integer n_cases, n_err, wd;
     logic [23:0]       q_beat [128];
     logic [ADDR_W-1:0] e_addr [16];
@@ -113,11 +113,11 @@ module pe_load_tb;
         #1 rst_n = 1;
 
         while (!$feof(fd)) begin
-            r = $fscanf(fd, " %c %h %h %h %h %h %h", tag, c_dense, c_nbeats, c_n_segment, c_fill, c_naddr, c_m0);
+            r = $fscanf(fd, " %c %h %h %h %h %h %h", tag, c_dense, c_nbeats, c_n_segment, c_n_entry, c_naddr, c_m0);
             if (r == 7 && tag == "C") begin
                 for (k = 0; k < c_nbeats; k = k + 1) r = $fscanf(fd, " %h", q_beat[k]);
                 for (k = 0; k < c_naddr;  k = k + 1) r = $fscanf(fd, " %h", e_addr[k]);
-                for (k = 0; k < c_fill;   k = k + 1) r = $fscanf(fd, " %h", e_data[k]);
+                for (k = 0; k < c_n_entry;   k = k + 1) r = $fscanf(fd, " %h", e_data[k]);
 
                 // previous packet consumed (iact); sparse/dense is per-layer config
                 @(posedge clk); #1;
@@ -134,15 +134,15 @@ module pe_load_tb;
                     n_err = n_err + 1;
                     $display("  case %0d: TIMEOUT, loaded never rose", n_cases);
                 end else begin
-                    if (pkt_n_segment !== c_n_segment[NSEGMENT_W-1:0] || pkt_n_entry !== c_fill[FILL_W-1:0]) begin
+                    if (pkt_n_segment !== c_n_segment[NSEGMENT_W-1:0] || pkt_n_entry !== c_n_entry[NENTRY_W-1:0]) begin
                         n_err = n_err + 1;
                         $display("  case %0d: pkt_n_segment/pkt_n_entry got %0d/%0d exp %0d/%0d",
-                                 n_cases, pkt_n_segment, pkt_n_entry, c_n_segment, c_fill);
+                                 n_cases, pkt_n_segment, pkt_n_entry, c_n_segment, c_n_entry);
                     end
-                    if (n_aw != c_naddr || n_dw != c_fill) begin
+                    if (n_aw != c_naddr || n_dw != c_n_entry) begin
                         n_err = n_err + 1;
                         $display("  case %0d: %0d addr / %0d data writes, exp %0d / %0d",
-                                 n_cases, n_aw, n_dw, c_naddr, c_fill);
+                                 n_cases, n_aw, n_dw, c_naddr, c_n_entry);
                     end
                     for (k = 0; k < c_naddr; k = k + 1)
                         if (m_addr[k] !== e_addr[k]) begin
@@ -150,7 +150,7 @@ module pe_load_tb;
                             if (n_err <= 10) $display("  case %0d addr[%0d]: got %h exp %h",
                                                       n_cases, k, m_addr[k], e_addr[k]);
                         end
-                    for (k = 0; k < c_fill; k = k + 1)
+                    for (k = 0; k < c_n_entry; k = k + 1)
                         if (m_data[k] !== e_data[k]) begin
                             n_err = n_err + 1;
                             if (n_err <= 10) $display("  case %0d data[%0d]: got %h exp %h",

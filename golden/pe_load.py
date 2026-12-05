@@ -10,10 +10,10 @@
 # Packet format (this project's choice, 2026-10-14; the paper does not say how
 # the address vector reaches the PE; to be revisited):
 #   beat 0      header
-#                 iact  : [3:0] pkt_n_segment, [8:4] n_entry, [9] reset (new row: empty
+#                 iact  : [3:0] pkt_n_segment, [8:4] pkt_n_entry, [9] reset (new row: empty
 #                         the iact sliding-window buffer first)
-#                 weight: [4:0] pkt_n_segment, [11:5] n_entry  (n_entry is `fill` below)
-#               n_entry counts data SPad entries: iact 12b (one word), weight
+#                 weight: [4:0] pkt_n_segment, [11:5] pkt_n_entry  (`n_entry` below)
+#               pkt_n_entry counts data SPad entries: iact 12b (one word), weight
 #               24b (two 12b words, §IV-B)
 #   address     sparse only; iact 6 × 4b per beat, weight 3 × 7b per beat,
 #               element 0 in the low bits
@@ -31,7 +31,7 @@
 #                             row 2k+1, count = 0, row 2k} and, for odd M0,
 #                             pads the column's last entry with 0 itself
 #                             (§IV-B), so it needs cfg_m0.
-# pkt_n_segment / n_entry (fill) from the header replace the per-window config of the CSC
+# pkt_n_segment / pkt_n_entry from the header replace the per-window config of the CSC
 # column reads in pe_control.
 # Unused fields in the last address / data beat are 0.
 # iact addresses in a packet are relative to the packet (first segment = 0).
@@ -61,7 +61,7 @@ import random
 from pathlib import Path
 
 KINDS = {
-    #          pkt_n_segment field, fill field, addr bits, addrs/beat
+    #          pkt_n_segment field, pkt_n_entry field, addr bits, addrs/beat
     "iact":   dict(nsegment_w=4, nentry_w=5, addr_w=4, apb=6),
     "weight": dict(nsegment_w=5, nentry_w=7, addr_w=7, apb=3),
 }
@@ -75,14 +75,14 @@ def _pack(vals, width):
     return out
 
 
-def _dense_weight_columns(words, n_col, m0):
+def _dense_weight_columns(entries, n_col, m0):
     """Dense weight SPad entries -> per column the M0 values (pad lane dropped)."""
     per = -(-m0 // 2)
-    assert len(words) == n_col * per, (len(words), n_col, m0)
+    assert len(entries) == n_col * per, (len(entries), n_col, m0)
     cols = []
     for c in range(n_col):
         vals = []
-        for w in words[c * per:(c + 1) * per]:
+        for w in entries[c * per:(c + 1) * per]:
             assert w & 0xF00F00 == 0, "dense weight entries must have count 0"
             vals += [w & 0xFF, (w >> 12) & 0xFF]
         if m0 % 2:
@@ -91,29 +91,29 @@ def _dense_weight_columns(words, n_col, m0):
     return cols
 
 
-def encode_packet(kind, starts, words, fill, dense, reset=False, m0=None):
+def encode_packet(kind, starts, entries, n_entry, dense, reset=False, m0=None):
     """SPad image (csc_encode.*_spad_image or dense) -> list of 24b beats.
     Dense weights need m0 (values per column)."""
     k = KINDS[kind]
     pkt_n_segment = len(starts)
-    assert pkt_n_segment < 1 << k["nsegment_w"] and fill < 1 << k["nentry_w"] and fill == len(words)
+    assert pkt_n_segment < 1 << k["nsegment_w"] and n_entry < 1 << k["nentry_w"] and n_entry == len(entries)
     assert not reset or kind == "iact"
-    beats = [pkt_n_segment | (fill << k["nsegment_w"]) | (int(reset) << (k["nsegment_w"] + k["nentry_w"]))]
+    beats = [pkt_n_segment | (n_entry << k["nsegment_w"]) | (int(reset) << (k["nsegment_w"] + k["nentry_w"]))]
     if not dense:
         for i in range(0, pkt_n_segment, k["apb"]):
             beats.append(_pack(starts[i:i + k["apb"]], k["addr_w"]))
     if kind == "iact" and not dense:
-        for i in range(0, fill, 2):
-            beats.append(_pack(words[i:i + 2], 12))
+        for i in range(0, n_entry, 2):
+            beats.append(_pack(entries[i:i + 2], 12))
     elif kind == "iact":
-        assert all(w >> 8 == 0 for w in words), "dense iact words must have count 0"
-        for i in range(0, fill, 3):
-            beats.append(_pack(words[i:i + 3], 8))
+        assert all(w >> 8 == 0 for w in entries), "dense iact entries must have count 0"
+        for i in range(0, n_entry, 3):
+            beats.append(_pack(entries[i:i + 3], 8))
     elif not dense:
-        beats.extend(words)
+        beats.extend(entries)
     else:
         assert m0, "dense weight packet needs m0"
-        for vals in _dense_weight_columns(words, pkt_n_segment, m0):
+        for vals in _dense_weight_columns(entries, pkt_n_segment, m0):
             for i in range(0, m0, 3):
                 beats.append(_pack(vals[i:i + 3], 8))
     assert all(0 <= b < 1 << 24 for b in beats)
@@ -121,12 +121,12 @@ def encode_packet(kind, starts, words, fill, dense, reset=False, m0=None):
 
 
 def decode_packet(kind, beats, dense, m0=None):
-    """What the PE writes: (pkt_n_segment, fill, addr SPad words, data SPad words).
+    """What the PE writes: (pkt_n_segment, n_entry, addr SPad entries, data SPad entries).
     Dense weights need m0 (values per column)."""
     k = KINDS[kind]
     hdr = beats[0] & ((1 << (k["nsegment_w"] + k["nentry_w"])) - 1)     # reset bit ignored here
     pkt_n_segment = hdr & ((1 << k["nsegment_w"]) - 1)
-    fill = (hdr >> k["nsegment_w"]) & ((1 << k["nentry_w"]) - 1)
+    n_entry = (hdr >> k["nsegment_w"]) & ((1 << k["nentry_w"]) - 1)
     pos = 1
     addrs = []
     if not dense:
@@ -135,7 +135,7 @@ def decode_packet(kind, beats, dense, m0=None):
             for i in range(k["apb"]):
                 if len(addrs) < pkt_n_segment:
                     addrs.append((b >> (k["addr_w"] * i)) & ((1 << k["addr_w"]) - 1))
-    words = []
+    entries = []
     if kind == "weight" and dense:
         assert m0, "dense weight packet needs m0"
         for _ in range(pkt_n_segment):                          # each column starts on a new beat
@@ -144,17 +144,17 @@ def decode_packet(kind, beats, dense, m0=None):
                 b = beats[pos]; pos += 1
                 vals += [(b >> (8 * i)) & 0xFF for i in range(3)]
             vals = vals[:m0] + [0] * (m0 % 2)                   # PE pads odd M0 (§IV-B)
-            words += [vals[i] | vals[i + 1] << 12 for i in range(0, len(vals), 2)]
-        assert len(words) == fill, (len(words), fill)
+            entries += [vals[i] | vals[i + 1] << 12 for i in range(0, len(vals), 2)]
+        assert len(entries) == n_entry, (len(entries), n_entry)
     else:
         per, width = (2, 12) if kind == "iact" and not dense else (3, 8) if kind == "iact" else (1, 24)
-        while len(words) < fill:
+        while len(entries) < n_entry:
             b = beats[pos]; pos += 1
             for i in range(per):
-                if len(words) < fill:
-                    words.append((b >> (width * i)) & ((1 << width) - 1))
+                if len(entries) < n_entry:
+                    entries.append((b >> (width * i)) & ((1 << width) - 1))
     assert pos == len(beats), "packet longer than its header says"
-    return pkt_n_segment, fill, addrs, words
+    return pkt_n_segment, n_entry, addrs, entries
 
 
 class IactSlidingWindow:
@@ -187,17 +187,17 @@ class IactSlidingWindow:
         assert self.can_take(beats, n_segment), "more segments than one window"
         if (beats[0] >> 9) & 1:
             self.clear()
-        pkt_n_segment, fill, rel, words = decode_packet("iact", beats, dense)
+        pkt_n_segment, n_entry, rel, entries = decode_packet("iact", beats, dense)
         for i in range(pkt_n_segment):
             idx = (self.wr_idx + i) % self.ADDR_DEPTH
             self.full[idx] = False
             if not dense:
                 self.addr[idx] = (self.wr_word + rel[i]) % self.WORDS
-        if not dense and pkt_n_segment and fill - rel[-1] == self.WORDS:
+        if not dense and pkt_n_segment and n_entry - rel[-1] == self.WORDS:
             self.full[(self.wr_idx + pkt_n_segment - 1) % self.ADDR_DEPTH] = True
-        for i, w in enumerate(words):
+        for i, w in enumerate(entries):
             self.data[(self.wr_word + i) % self.WORDS] = w
-        self.wr_word = (self.wr_word + fill) % self.WORDS
+        self.wr_word = (self.wr_word + n_entry) % self.WORDS
         self.wr_idx = (self.wr_idx + pkt_n_segment) % self.ADDR_DEPTH
         self.live += pkt_n_segment
         assert self.live <= self.ADDR_DEPTH
@@ -237,17 +237,17 @@ def iact_row_packets(segments, n_segment, dense):
     pkts = []
     for e in range(n_win):
         segment_list = segments[:n_segment] if e == 0 else [segments[e + n_segment - 1]]
-        starts, words, fill = iact_spad_image(csc_encode_columns(segment_list, dense=dense))
+        starts, entries, n_entry = iact_spad_image(csc_encode_columns(segment_list, dense=dense))
         pkts.append(encode_packet("iact", starts if not dense else [0] * len(segment_list),
-                                  words, fill, dense, reset=(e == 0)))
+                                  entries, n_entry, dense, reset=(e == 0)))
     return pkts
 
 
 # -----------------------------------------------------------------------------
 # Unit vectors for tb/unit/pe_load_tb.v (weight port only; the iact port is
 # a sliding-window buffer, see write_sw_load_vectors), hex:
-#   C <dense> <n_beats> <pkt_n_segment> <fill> <n_addr> <m0>   (m0: dense weights, else 0)
-#   <n_beats beats>  <n_addr expected addr words>  <fill expected data words>
+#   C <dense> <n_beats> <pkt_n_segment> <n_entry> <n_addr> <m0>   (m0: dense weights, else 0)
+#   <n_beats beats>  <n_addr expected addr entries>  <n_entry expected data entries>
 # -----------------------------------------------------------------------------
 def gen_cases(kind, rng, n_random=400):
     from csc_encode import csc_encode_columns, iact_spad_image, weight_spad_image
@@ -263,11 +263,11 @@ def gen_cases(kind, rng, n_random=400):
         cols = [[0 if rng.random() < sp else rng.choice([v for v in range(-128, 128) if v])
                  for _ in range(L)] for L in lens]
         try:
-            starts, words, fill = build(csc_encode_columns(cols, dense=dense))
+            starts, entries, n_entry = build(csc_encode_columns(cols, dense=dense))
         except AssertionError:
             continue
         m0 = lens[0] if kind == "weight" and dense else 0
-        beats = encode_packet(kind, starts, words, fill, dense, m0=m0 or None)
+        beats = encode_packet(kind, starts, entries, n_entry, dense, m0=m0 or None)
         if m0 and i % 2:
             # junk in the unused fields of each column's last beat: the PE must ignore it
             bpc, unused = -(-m0 // 3), -m0 % 3
@@ -276,7 +276,7 @@ def gen_cases(kind, rng, n_random=400):
                 for f in range(3 - unused, 3):
                     beats[p] |= rng.getrandbits(8) << (8 * f)
         exp = decode_packet(kind, beats, dense, m0=m0 or None)
-        assert exp == (len(starts), fill, [] if dense else starts, words)
+        assert exp == (len(starts), n_entry, [] if dense else starts, entries)
         cases.append((dense, beats, exp, m0))
     return cases
 
@@ -296,16 +296,16 @@ def gen_cases(kind, rng, n_random=400):
 def _sw_state_lines(sw, dense, dcw):
     lines = [f"E {sw.head:x} {sw.newest:x} {sw.tail:x} {sw.live:x} {sw.dense_base:x} "
              f"{sum(1 << i for i, f in enumerate(sw.full) if f):x}"]
-    addrs, words = [], []
+    addrs, entries = [], []
     for k in range(sw.live):
         idx, start, n = sw.segment_range(k, dense, dcw)
         if not dense:
             addrs.append((idx, sw.addr[idx]))
-        words += [((start + i) % sw.WORDS, sw.data[(start + i) % sw.WORDS]) for i in range(n)]
+        entries += [((start + i) % sw.WORDS, sw.data[(start + i) % sw.WORDS]) for i in range(n)]
     lines.append(f"A {len(addrs):x}")
     lines += [f"{a:x} {v:x}" for a, v in addrs]
-    lines.append(f"D {len(words):x}")
-    lines += [f"{a:x} {v:x}" for a, v in words]
+    lines.append(f"D {len(entries):x}")
+    lines += [f"{a:x} {v:x}" for a, v in entries]
     return lines
 
 
@@ -362,9 +362,9 @@ def write_rtl_vectors(out_dir, seed=0):
         path = Path(out_dir) / f"pe_load_{kind}_vectors.hex"
         n_beats = 0
         with path.open("w") as f:
-            for dense, beats, (pkt_n_segment, fill, addrs, words), m0 in cases:
-                f.write(f"C {int(dense)} {len(beats):x} {pkt_n_segment:x} {fill:x} {len(addrs):x} {m0:x}\n")
-                for v in beats + addrs + words:
+            for dense, beats, (pkt_n_segment, n_entry, addrs, entries), m0 in cases:
+                f.write(f"C {int(dense)} {len(beats):x} {pkt_n_segment:x} {n_entry:x} {len(addrs):x} {m0:x}\n")
+                for v in beats + addrs + entries:
                     f.write(f"{v:x}\n")
                 n_beats += len(beats)
         paths.append((path, len(cases), n_beats))
@@ -375,11 +375,11 @@ if __name__ == "__main__":
     # the worked example: C0U = 4, segments [0,5,0,7] [3,0,0,0] [0,0,0,0]
     from csc_encode import csc_encode_columns, iact_spad_image
     segment_list = [[0, 5, 0, 7], [3, 0, 0, 0], [0, 0, 0, 0]]
-    starts, words, fill = iact_spad_image(csc_encode_columns(segment_list))
-    assert encode_packet("iact", starts, words, fill, False) == [0x033, 0x320, 0x107105, 0x000003]
+    starts, entries, n_entry = iact_spad_image(csc_encode_columns(segment_list))
+    assert encode_packet("iact", starts, entries, n_entry, False) == [0x033, 0x320, 0x107105, 0x000003]
     flat = [v for s in segment_list for v in s]
-    starts, words, fill = iact_spad_image(csc_encode_columns(segment_list, dense=True))
-    beats = encode_packet("iact", starts, words, fill, True)
+    starts, entries, n_entry = iact_spad_image(csc_encode_columns(segment_list, dense=True))
+    beats = encode_packet("iact", starts, entries, n_entry, True)
     assert len(beats) == 5 and beats[1] == 0x000500 and beats[2] == 0x000307   # [0,5,0], [7,3,0]
     print("worked example: PASS (2/2)")
 

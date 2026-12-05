@@ -11,7 +11,7 @@
 #
 # Not in the paper, decided with the user (2026-11-07,
 # docs/baseline-deviations.md):
-#   word    iact 512×24b, psum 384×40b: one router port beat per word
+#   entry    iact 512×24b, psum 384×40b: one router port beat per entry
 #   address {base, len, stride, repeat}: `repeat` passes of `len` consecutive
 #           addresses, pass k starts at base + k*stride. len = 0 or repeat = 0:
 #           no run. The field widths are parameters.
@@ -22,7 +22,7 @@
 #           iact: off-chip in -> router, the bank does nothing
 #           psum: router -> off-chip out (40b as is), the read side still works,
 #                 so a last pass can read stored psums and send outputs off-chip
-#   a word with nowhere to go is held (ready = 0), never dropped.
+#   a beat with nowhere to go is held (ready = 0), never dropped.
 #
 # Pass counter (psum banks, B22 / B25 / U13, decided 2026-11-14). cfg passes = P
 # >= 1 turns it on (P = 0: the static bypass bit above, kept for the unit
@@ -32,7 +32,7 @@
 #   write runs 1..P-1  router -> bank (psums of passes 0..P-2)
 #   after run P-1    the last pass: router -> off-chip, nothing written
 # The bank counts write runs. When all P are done the tile is "done": router
-# words go off-chip, and the next write start begins a new tile (bias again).
+# beats go off-chip, and the next write start begins a new tile (bias again).
 # The controller has to start the next tile only after the last pass has
 # drained. Read run r of a tile must read what write run r wrote: simulation
 # flags any read of an address that this tile's run r has not written yet.
@@ -47,7 +47,7 @@ PSUM = dict(depth=384, width=40, name="psum")
 WEIGHT_WIDTH = 24
 N_IACT, N_PSUM, N_WEIGHT = 3, 4, 3
 ADDR_W, LEN_W, STRIDE_W, REPEAT_W = 9, 10, 9, 8     # default field widths, provisional (U9)
-PSUMS_PER_WORD = 2                                   # 40b psum word = two 20b psums
+PSUMS_PER_ENTRY = 2                                   # 40b psum entry = two 20b psums
 PASS_W = 4                                           # passes per tile field, provisional
 PSUM_LANE_W = 20
 
@@ -73,14 +73,14 @@ def check_psum_tile(psums_per_bank):
     if len(psums_per_bank) > N_PSUM:
         raise GLBConfigError(f"{len(psums_per_bank)} psum banks > {N_PSUM}")
     for i, n in enumerate(psums_per_bank):
-        words = -(-n // PSUMS_PER_WORD)
-        if words > PSUM["depth"]:
-            raise GLBConfigError(f"psum bank {i}: {n} psums = {words} words > {PSUM['depth']}")
+        entries = -(-n // PSUMS_PER_ENTRY)
+        if entries > PSUM["depth"]:
+            raise GLBConfigError(f"psum bank {i}: {n} psums = {entries} entries > {PSUM['depth']}")
 
 
-def bias_words(bias, m0, n_pos):
+def bias_entries(bias, m0, n_pos):
     """Bias write stream in psum storage order (pe_psum output order): for each
-    output position, ceil(m0/2) words, word k = {bias[2k+1], bias[2k]} (lane 0
+    output position, ceil(m0/2) entries, entry k = {bias[2k+1], bias[2k]} (lane 0
     in [19:0]). For an odd m0 the unused lane is 0."""
     mask = (1 << PSUM_LANE_W) - 1
     b = list(bias) + [0] * (m0 % 2)
@@ -107,15 +107,15 @@ class Bank:
         self.rd_run = 0
         self.tag = {}                # address -> (tile, write run) that wrote it
 
-    def words(self, n):
+    def beats(self, n):
         return [self.rng.getrandbits(self.width) for _ in range(n)]
 
     def phase(self, wr=None, rd=None, n_in=None, bypass=0, pct=100, collide=False,
               passes=0, bias_en=1, bias=None, n_bias=0, stale=False, ipct=None):
-        """wr, rd: (base, len, stride, repeat) or None = not started. n_in: words
+        """wr, rd: (base, len, stride, repeat) or None = not started. n_in: beats
         offered on the in port (default: what the write run takes).
         passes >= 1: pass counter mode (psum), see the header; bias: the bias
-        words for a bias run, n_bias: bias words offered otherwise (held).
+        entries for a bias run, n_bias: bias beats offered otherwise (held).
         stale: this phase reads ahead of the bias run on purpose."""
         if passes:
             return self._counter_phase(wr, rd, n_in, pct, passes, bias_en, bias, n_bias, stale, ipct)
@@ -126,7 +126,7 @@ class Bank:
         wa = agen_addrs(*wr_f) if wr else []
         ra = agen_addrs(*rd_f) if rd else []
         n_in = len(wa) if n_in is None else n_in
-        data = self.words(n_in)
+        data = self.beats(n_in)
         rt, oc, n_sent = [], [], 0
         if bypass and self.kind is IACT:            # off-chip in -> router, bank idle
             rt, n_sent, wa, ra = data, n_in, [], []
@@ -148,7 +148,7 @@ class Bank:
                    pct=pct, collide=int(collide), data=data, n_sent=n_sent, rt=rt, oc=oc)
 
     def frames(self, n):
-        """n iact words made of whole frames (routing beat {count, mask} +
+        """n iact entries made of whole frames (routing beat {count, mask} +
         count >= 1 beats, B29): glb_bank checks the frame boundary in LEN_HDR
         mode. n = 1 cannot be framed."""
         assert n != 1
@@ -156,16 +156,16 @@ class Bank:
         while len(out) < n:
             left = n - len(out)
             k = self.rng.randint(1, min(left - 1, 20))
-            if left - 1 - k == 1:                         # never leave a single word
+            if left - 1 - k == 1:                         # never leave a single beat
                 k += 1 if k < left - 1 else -1
             out.append(k << 12 | self.rng.getrandbits(12))
-            out += self.words(k)
+            out += self.beats(k)
         assert len(out) == n
         return out
 
     def len_phase(self, wr=None, rd=None, n=None, n_extra=0, pct=100):
         """LEN_HDR = 1 (iact, B44): wr = (base, stride, repeat) and n = the length
-        the length beat carries; the stream is [n] + the words. rd = (base,
+        the length beat carries; the stream is [n] + the entries. rd = (base,
         stride, repeat): the read uses the n of the last write run. Not both in
         one phase (the read takes the length when it starts). The cfg len fields
         get random values: the bank must ignore them."""
@@ -177,15 +177,15 @@ class Bank:
             base, stride, rep = wr
             check_agen(self.depth, base, n, stride, rep)
             wa = agen_addrs(base, n, stride, rep)
-            words = self.frames(len(wa))
-            data = [n] + words + self.words(n_extra)
+            entries = self.frames(len(wa))
+            data = [n] + entries + self.beats(n_extra)
             n_sent = 1 + len(wa)
-            for a_, v in zip(wa, words):
+            for a_, v in zip(wa, entries):
                 self.mem[a_] = v
             self.rec_len = n
             wr_f = (base, junk, stride, rep)
         elif n_extra:
-            data = self.words(n_extra)                  # no write started: held
+            data = self.beats(n_extra)                  # no write started: held
         if rd:
             base, stride, rep = rd
             ra = agen_addrs(base, self.rec_len, stride, rep)
@@ -206,7 +206,7 @@ class Bank:
         ra = agen_addrs(*rd_f) if rd else []
         before = dict(self.mem)
         n_in = 0 if n_in is None else n_in
-        data, bias_in = self.words(n_in), []
+        data, bias_in = self.beats(n_in), []
         n_sent = n_btaken = 0
         oc, rt = [], []
 
@@ -216,22 +216,22 @@ class Bank:
                 self.done, self.k = False, 0
                 self.tile += 1
                 self.rd_run = 0
-                words = list(bias) if bias_en else [0] * len(wa)
-                assert len(words) == len(wa), "bias stream must cover the write run"
-                bias_in, n_btaken = (words, len(wa)) if bias_en else (self.words(n_bias), 0)
-            else:                                    # router run k: router words go in
-                assert n_in >= len(wa), "a router run must get all its words"
-                words, n_sent = data, len(wa)
-                bias_in = self.words(n_bias)
+                entries = list(bias) if bias_en else [0] * len(wa)
+                assert len(entries) == len(wa), "bias stream must cover the write run"
+                bias_in, n_btaken = (entries, len(wa)) if bias_en else (self.beats(n_bias), 0)
+            else:                                    # router run k: router beats go in
+                assert n_in >= len(wa), "a router run must get all its beats"
+                entries, n_sent = data, len(wa)
+                bias_in = self.beats(n_bias)
             assert stale or not (set(wa) & set(ra)), "read and write overlap"
-            for a, v in zip(wa, words):
+            for a, v in zip(wa, entries):
                 self.mem[a] = v
                 self.tag[a] = (self.tile, self.k)
             self.k += 1
             if self.k == passes:
                 self.done = True
         else:
-            bias_in = self.words(n_bias)
+            bias_in = self.beats(n_bias)
             if self.done:                            # last pass: router -> off-chip
                 oc, n_sent = data, n_in
         if ra:
@@ -269,7 +269,7 @@ def tile_flow(b, rng, passes, bias_en, n_tiles=2, m0=None, n_pos=None, base=None
     """Phases of one layer in pass counter mode: per tile a bias run, then for
     each pass a read run (to the bottom PE) and the psums coming back (write
     run, or off-chip on the last pass). Tiles 0 and 1 use the same region, so a
-    bias that is not rewritten shows. Router / bias words are also offered when
+    bias that is not rewritten shows. Router / bias beats are also offered when
     they must be held."""
     m0 = m0 or rng.randint(1, 32)
     n_pos = n_pos or rng.randint(1, 6)
@@ -282,10 +282,10 @@ def tile_flow(b, rng, passes, bias_en, n_tiles=2, m0=None, n_pos=None, base=None
         region = (start, w, 0, 1)
         pct = rng.choice([100, 50, 15])
         bias = [rng.randint(-(1 << 19), (1 << 19) - 1) for _ in range(m0)]
-        # router words offered during the bias run are held; with P = 1 the tile
+        # router beats offered during the bias run are held; with P = 1 the tile
         # is done right after it and they would legally go off-chip, so none then
         out.append(b.phase(wr=region, n_in=3 if passes > 1 else 0, passes=passes, bias_en=bias_en, pct=pct,
-                           bias=bias_words(bias, m0, n_pos) if bias_en else None, n_bias=3))
+                           bias=bias_entries(bias, m0, n_pos) if bias_en else None, n_bias=3))
         for j in range(passes):
             out.append(b.phase(rd=region, passes=passes, bias_en=bias_en, pct=rng.choice([100, 50, 15]),
                                n_bias=2))
@@ -300,8 +300,8 @@ def bank_scenario(kind, rng):
     b = Bank(kind, rng)
     d = b.depth
     out = [
-        b.phase(wr=(0, d, 0, 1)),                                   # fill every word
-        b.phase(rd=(0, d, 0, 1)),                                   # read every word
+        b.phase(wr=(0, d, 0, 1)),                                   # fill every entry
+        b.phase(rd=(0, d, 0, 1)),                                   # read every entry
         b.phase(wr=(d - 1, 1, 0, 1)),                               # last address
         b.phase(rd=(d - 1, 1, 0, 1), pct=50),
         b.phase(rd=(10, 7, 0, 3), pct=50),                          # stride 0: read a segment again
@@ -311,9 +311,9 @@ def bank_scenario(kind, rng):
         b.phase(rd=(100, 4, 8, 3)),
         b.phase(wr=(200, 3, 0, 2)),                                 # write twice, the last one stays
         b.phase(rd=(200, 3, 0, 1)),
-        b.phase(wr=(0, 0, 0, 1), rd=(0, 0, 0, 1), n_in=4),          # len 0: no run, words held
-        b.phase(wr=(0, 4, 0, 0), rd=(0, 4, 0, 0), n_in=4),          # repeat 0: no run, words held
-        b.phase(n_in=4),                                            # write not started: words held
+        b.phase(wr=(0, 0, 0, 1), rd=(0, 0, 0, 1), n_in=4),          # len 0: no run, beats held
+        b.phase(wr=(0, 4, 0, 0), rd=(0, 4, 0, 0), n_in=4),          # repeat 0: no run, beats held
+        b.phase(n_in=4),                                            # write not started: beats held
         b.phase(wr=(300, 5, 0, 1), n_in=8),                         # 5 taken, the other 3 held
         b.phase(wr=(300, 20, 0, 1), rd=(0, 20, 0, 1), pct=100),     # same cycle, other addresses
         b.phase(wr=(0, 20, 0, 1), rd=(300, 20, 0, 1), pct=50),
@@ -330,7 +330,7 @@ def bank_scenario(kind, rng):
     else:
         out.append(b.phase(bypass=1, rd=(0, 10, 0, 1), n_in=10, pct=50))  # read run ignored
     out.append(b.phase(wr=(50, 3, 0, 1), rd=(50, 3, 0, 1), collide=True))  # illegal: must be seen
-    out.append(b.phase(rd=(50, 3, 0, 1)))                           # the written words are there
+    out.append(b.phase(rd=(50, 3, 0, 1)))                           # the written entries are there
     if kind is PSUM:
         out += counter_scenario(b, rng)
     for _ in range(25):
@@ -354,12 +354,12 @@ def len_hdr_scenario(rng):
     out = [
         b.len_phase(wr=(0, 0, 1), n=d),                     # the whole bank
         b.len_phase(rd=(0, 0, 1)),
-        b.len_phase(wr=(5, 0, 1), n=7, n_extra=3),          # 3 words after the run are held
+        b.len_phase(wr=(5, 0, 1), n=7, n_extra=3),          # 3 beats after the run are held
         b.len_phase(rd=(5, 0, 1), pct=50),
         b.len_phase(rd=(5, 0, 2), pct=15),                  # read again with repeat
         b.len_phase(wr=(0, 0, 1), n=0, n_extra=2),          # length 0: nothing written
         b.len_phase(rd=(0, 0, 1)),                          # and nothing read
-        b.len_phase(n_extra=4),                             # no write start: words held
+        b.len_phase(n_extra=4),                             # no write start: beats held
         b.len_phase(wr=(100, 8, 3), n=4, pct=50),           # stride / repeat still from cfg
         b.len_phase(rd=(100, 8, 3), pct=50),
     ]
@@ -379,11 +379,11 @@ def counter_scenario(b, rng):
     out = []
     for passes, bias_en in ((1, 1), (2, 1), (3, 1), (5, 1), (1, 0), (2, 0), (4, 0)):
         out += tile_flow(b, rng, passes, bias_en, n_tiles=2 if passes != 3 else 3)
-    out += tile_flow(b, rng, 2, 1, n_tiles=2, m0=32, n_pos=24, base=0)   # 384 words: the whole bank
+    out += tile_flow(b, rng, 2, 1, n_tiles=2, m0=32, n_pos=24, base=0)   # 384 entries: the whole bank
     # bias run with a slow off-chip source and a fast read of the same region
     region = (100, 40, 0, 1)
     out.append(b.phase(wr=region, rd=region, passes=2, bias_en=1, pct=100, ipct=10, stale=True,
-                       bias=b.words(40)))
+                       bias=b.beats(40)))
     out.append(b.phase(wr=region, n_in=40, passes=2, bias_en=1, pct=100))   # finish the tile
     out.append(b.phase(n_in=4, passes=2, bias_en=1, pct=100))            # last pass, off-chip
     return out
@@ -407,9 +407,9 @@ def _write_phase(f, ch, p):
 #   per channel: <ch> <bypass> <wr base len stride repeat> <rd base len stride repeat>
 #                <wr go> <rd go> <ready pct> <collision expected>
 #                <passes> <bias en> <stale read expected> <input enable pct>
-#                <n in words> <n taken> <n router words> <n off-chip words>
-#                <n bias words> <n bias taken>
-#                <in words> <router words> <off-chip words> <bias words>
+#                <n in beats> <n taken> <n router beats> <n off-chip beats>
+#                <n bias beats> <n bias taken>
+#                <in beats> <router beats> <off-chip beats> <bias beats>
 #   E
 # Channels: bank TB 0. Cluster TB 0-2 iact, 3-6 psum, 7-9 weight.
 # -----------------------------------------------------------------------------
@@ -557,7 +557,7 @@ if __name__ == "__main__":
     assert bad == 3
     print("psum tile fits the GLB: PASS (5/5)")
 
-    # 4. the bank model: bypass and held words
+    # 4. the bank model: bypass and held beats
     rng = random.Random(0)
     b = Bank(IACT, rng)
     w = b.phase(wr=(0, 4, 0, 1))
@@ -573,14 +573,14 @@ if __name__ == "__main__":
     assert p["oc"] == p["data"] and p["rt"] == w["data"]            # last pass
     print("bank model: PASS (6/6)")
 
-    # 5. pass counter: bias stream order, P runs per tile, bias / zeros, held words
-    assert bias_words([1, 2, 3], 3, 2) == [1 | 2 << 20, 3, 1 | 2 << 20, 3]
-    assert bias_words([-1, 0], 2, 1) == [0xFFFFF]
+    # 5. pass counter: bias stream order, P runs per tile, bias / zeros, held beats
+    assert bias_entries([1, 2, 3], 3, 2) == [1 | 2 << 20, 3, 1 | 2 << 20, 3]
+    assert bias_entries([-1, 0], 2, 1) == [0xFFFFF]
     b = Bank(PSUM, rng)
     region = (0, 4, 0, 1)
     for passes in (1, 2, 3):
         for tile in range(2):
-            bias = b.words(4)
+            bias = b.beats(4)
             p = b.phase(wr=region, n_in=2, passes=passes, bias=bias, n_bias=0)
             assert p["n_btaken"] == 4 and p["n_sent"] == 0            # router held during bias
             prev = bias

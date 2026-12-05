@@ -9,9 +9,9 @@
 //   reset (when the layer asks for it) -> scan the command in, bit 0 first ->
 //   one idle cycle -> start pulse -> off-chip side until done
 // Off-chip side, as in the TB: the iact and bias ports offer their whole-layer
-// stream; the weight ports are a DMA model (B45) that adds one pass's words per
+// stream; the weight ports are a DMA model (B45) that adds one pass's beats per
 // rising edge of weight_req; every psum bank's output is compared in order.
-// At done every input word must have been taken and every output must have come.
+// At done every input beat must have been taken and every output must have come.
 //
 // pass : all layers finished, n_checked == all outputs, no error
 // fail : an output differs, an output beyond the layer's count, a count short
@@ -92,7 +92,7 @@ module top_board_selftest #(
 
     // --------------------------------------------------- input streams
     reg  [(AW+1)-1:0] in_ptr [0:NI-1];
-    reg  [(AW+1)-1:0] in_lim [0:NI-1];      // weight: words granted so far
+    reg  [(AW+1)-1:0] in_lim [0:NI-1];      // weight: beats granted so far
     reg  [NI-1:0]     hold;
     wire [NI-1:0]     in_en, in_rdy, in_fire;
     reg               req_d;

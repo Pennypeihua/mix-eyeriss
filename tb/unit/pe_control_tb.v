@@ -84,7 +84,7 @@ module pe_control_tb;
     integer fd, r, k, i;
     integer n_cases, n_ops_total, n_err, mode;
     logic [7:0] tag;
-    integer c_isp, c_inc, c_ifill, c_idcw, c_wsp, c_wnc, c_wfill, c_wdcw, c_c0u, c_c0s, c_n_segment, c_m0;
+    integer c_isp, c_inc, c_i_n_entry, c_idcw, c_wsp, c_wnc, c_w_n_entry, c_wdcw, c_c0u, c_c0s, c_n_segment, c_m0;
     integer n_ia, n_id, n_wa, n_wd, n_ops;
     integer c_head, c_newest, c_tail, c_full, c_dbase;
 
@@ -238,7 +238,7 @@ module pe_control_tb;
 
         while (!$feof(fd)) begin
             r = $fscanf(fd, " %c %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h", tag,
-                        c_isp, c_inc, c_ifill, c_idcw, c_wsp, c_wnc, c_wfill, c_wdcw,
+                        c_isp, c_inc, c_i_n_entry, c_idcw, c_wsp, c_wnc, c_w_n_entry, c_wdcw,
                         c_c0u, c_c0s, c_n_segment, n_ia, n_id, n_wa, n_wd, n_ops,
                         c_head, c_newest, c_tail, c_full, c_dbase, c_m0);
             if (r == 23 && tag == "C") begin
@@ -247,14 +247,14 @@ module pe_control_tb;
                 iact_sparse_en = c_isp;
                 sw_head = c_head; sw_newest = c_newest; sw_tail = c_tail;
                 sw_full = c_full; sw_dense_base = c_dbase;
-                // dense iacts: words per segment come from cfg_c0u (vector field i_dcw must match)
+                // dense iacts: entries per segment come from cfg_c0u (vector field i_dcw must match)
                 if (!c_isp && c_idcw != c_c0u) begin
                     $display("ERROR case %0d: dense i_dcw %0d != c0u %0d", n_cases, c_idcw, c_c0u);
                     n_err = n_err + 1;
                 end
-                wght_sparse_en = c_wsp; wpkt_n_segment = c_wnc; wpkt_n_entry = c_wfill;
+                wght_sparse_en = c_wsp; wpkt_n_segment = c_wnc; wpkt_n_entry = c_w_n_entry;
                 cfg_m0 = c_m0;
-                // dense weights: words per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
+                // dense weights: entries per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
                 if (!c_wsp && c_wdcw != (c_m0 + 1) / 2) begin
                     $display("ERROR case %0d: dense w_dcw %0d != ceil(m0 / 2), m0 %0d", n_cases, c_wdcw, c_m0);
                     n_err = n_err + 1;

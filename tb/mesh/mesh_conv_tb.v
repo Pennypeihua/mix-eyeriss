@@ -9,7 +9,7 @@
 //             iact banks, then psum read runs (+ write runs unless the last
 //             pass) and iact read runs together; wait until the psums are back
 //             in the banks, or (last pass) every output has come out off-chip
-// Checks: every cluster's off-chip outputs equal the golden words in order;
+// Checks: every cluster's off-chip outputs equal the golden entries in order;
 // no noc_local sim_error; no GLB read ahead of its write run, or same-cycle
 // read / write of one address. Random gaps on the off-chip side.
 // STATS (U16): mean cycles per used PE while the iacts of a pass are read and
@@ -46,7 +46,7 @@ module mesh_conv_tb;
 
     logic [NC*NI-1:0] in_en = '0;
     wire  [NC*NI-1:0] in_rdy;
-    logic [39:0]      in_word [0:NC*NI-1];
+    logic [39:0]      in_beat [0:NC*NI-1];
     wire  [NC*72-1:0]  oc_iact_data, oc_weight_data;
     wire  [NC*160-1:0] oc_bias_data, oc_psum_data;
     wire  [NC*4-1:0]   oc_psum_en;
@@ -69,13 +69,13 @@ module mesh_conv_tb;
     generate
         for (gk = 0; gk < NC; gk = gk + 1) begin : g_k
             for (g = 0; g < 3; g = g + 1) begin : g_in3
-                assign oc_iact_data[gk*72 + g*24 +: 24]   = in_word[gk*NI + g][23:0];
-                assign oc_weight_data[gk*72 + g*24 +: 24] = in_word[gk*NI + 3 + g][23:0];
+                assign oc_iact_data[gk*72 + g*24 +: 24]   = in_beat[gk*NI + g][23:0];
+                assign oc_weight_data[gk*72 + g*24 +: 24] = in_beat[gk*NI + 3 + g][23:0];
                 assign in_rdy[gk*NI + g]     = i_rdy[gk*3 + g];
                 assign in_rdy[gk*NI + 3 + g] = w_rdy[gk*3 + g];
             end
             for (g = 0; g < 4; g = g + 1) begin : g_in4
-                assign oc_bias_data[gk*160 + g*40 +: 40] = in_word[gk*NI + 6 + g];
+                assign oc_bias_data[gk*160 + g*40 +: 40] = in_beat[gk*NI + 6 + g];
                 assign in_rdy[gk*NI + 6 + g] = b_rdy[gk*4 + g];
             end
         end
@@ -246,7 +246,7 @@ module mesh_conv_tb;
                     in_en[s] = 1'b0;
                 else if (!in_en[s])
                     in_en[s] = $urandom_range(99) < in_pct;
-                in_word[s] = in_en[s] ? i_mem[s][i_ptr[s]] : {$urandom, $urandom};
+                in_beat[s] = in_en[s] ? i_mem[s][i_ptr[s]] : {$urandom, $urandom};
             end
             for (s = 0; s < NC*4; s = s + 1)
                 if (!oc_psum_rdy[s] || oc_psum_en[s]) oc_psum_rdy[s] = $urandom_range(99) < out_pct;
@@ -294,10 +294,10 @@ module mesh_conv_tb;
     endtask
 
     task automatic read_cluster(input integer k);
-        integer be, db, prd, pwr, words, R, M, sgn, isp, wsp, idcw, wdcw, c0u, c0s, n_segment, v, p, s;
+        integer be, db, prd, pwr, entries, R, M, sgn, isp, wsp, idcw, wdcw, c0u, c0s, n_segment, v, p, s;
         r = $fscanf(fd, " %c", tag);
         if (tag != "K") fail("bad vector file (K)");
-        r = $fscanf(fd, " %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h", be, db, prd, pwr, words, R, M,
+        r = $fscanf(fd, " %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h", be, db, prd, pwr, entries, R, M,
                     sgn, isp, wsp, idcw, wdcw, c0u, c0s, n_segment);
         for (p = 0; p < 3; p = p + 1) begin r = $fscanf(fd, " %h", v); iact_mode[k*6 + p*2 +: 2] = v[1:0]; end
         for (p = 0; p < 3; p = p + 1) begin r = $fscanf(fd, " %h", v); wght_mode[k*3 + p] = v[0]; end
@@ -305,9 +305,9 @@ module mesh_conv_tb;
         for (p = 0; p < 12; p = p + 1) begin r = $fscanf(fd, " %h", v); listen[k*24 + p*2 +: 2] = v[1:0]; end
         for (p = 0; p < 4; p = p + 1)  begin r = $fscanf(fd, " %h", v); chain[k*8 + p*2 +: 2] = v[1:0]; end
         used_rows[k] = R;  do_bias[k] = db;  psum_rd[k] = prd;  psum_wr[k] = pwr;
-        // dense iacts: words per segment come from cfg_c0u (vector field i_dcw must match)
+        // dense iacts: entries per segment come from cfg_c0u (vector field i_dcw must match)
         if (!isp[0] && idcw != c0u) fail($sformatf("cluster %0d: dense i_dcw %0d != c0u %0d", k, idcw, c0u));
-        // dense weights: words per column come from cfg_m0 (vector field w_dcw must be ceil(M / 2))
+        // dense weights: entries per column come from cfg_m0 (vector field w_dcw must be ceil(M / 2))
         if (!wsp[0] && wdcw != (M + 1) / 2) fail($sformatf("cluster %0d: dense w_dcw %0d != ceil(M / 2), M %0d", k, wdcw, M));
         for (p = 0; p < 12; p = p + 1) begin
             pe_isp[k*12 + p] = isp[0];  pe_wsp[k*12 + p] = wsp[0];  pe_sgn[k*12 + p] = sgn[0];
@@ -317,8 +317,8 @@ module mesh_conv_tb;
         end
         for (s = 0; s < 4; s = s + 1) begin
             bias_en[k*4 + s] = be[0];
-            cfg_psum_wr[(k*4 + s)*CFG_W +: CFG_W] = agen(0, words);
-            cfg_psum_rd[(k*4 + s)*CFG_W +: CFG_W] = agen(0, words);
+            cfg_psum_wr[(k*4 + s)*CFG_W +: CFG_W] = agen(0, entries);
+            cfg_psum_rd[(k*4 + s)*CFG_W +: CFG_W] = agen(0, entries);
         end
     endtask
 
@@ -379,7 +379,7 @@ module mesh_conv_tb;
     endtask
 
     initial begin
-        for (int s = 0; s < NC*NI; s = s + 1) in_word[s] = '0;
+        for (int s = 0; s < NC*NI; s = s + 1) in_beat[s] = '0;
         if (!$value$plusargs("vec=%s", vec_file)) vec_file = "build/mesh_2x1_vectors.hex";
         if ($value$plusargs("in_pct=%d", in_pct)) ;
         if ($value$plusargs("out_pct=%d", out_pct)) ;
@@ -393,7 +393,7 @@ module mesh_conv_tb;
             r = $fscanf(fd, " %c", tag);
         end
         if (n_layers == 0) fail("no vectors run");
-        $display("%0d layers, %0d output words, %0d cycles", n_layers, n_out, n_cycles);
+        $display("%0d layers, %0d output entries, %0d cycles", n_layers, n_out, n_cycles);
         $display("PASS (%0d/%0d)", n_checked, n_checked);
         $finish;
     end

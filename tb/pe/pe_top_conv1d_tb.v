@@ -205,13 +205,13 @@ module pe_top_conv1d_tb;
                 read_row();
                 // per-layer config (all windows of a row share it)
                 wght_sparse_en = c_wsp;
-                // dense weights: words per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
+                // dense weights: entries per column come from cfg_m0 (vector field w_dcw must be ceil(m0 / 2))
                 if (!c_wsp && c_wdcw != (c_m0 + 1) / 2) begin
                     $display("ERROR row %0d: dense w_dcw %0d != ceil(m0 / 2), m0 %0d", n_rows, c_wdcw, c_m0);
                     n_err = n_err + 1;
                 end
                 iact_sparse_en = w_isp;
-                // dense iacts: words per segment come from cfg_c0u (vector field i_dcw must match)
+                // dense iacts: entries per segment come from cfg_c0u (vector field i_dcw must match)
                 if (!w_isp && w_idcw != c_c0u) begin
                     $display("ERROR row %0d: dense i_dcw %0d != c0u %0d", n_rows, w_idcw, c_c0u);
                     n_err = n_err + 1;

@@ -13,7 +13,7 @@
 //
 // A transfer needs enable && ready in the same cycle. e[i][j] also carries the
 // src ready, so a multicast fires on all its dsts together: a stalled dst
-// cannot make the others take a word twice (Fig. 11 leaves this out;
+// cannot make the others take a beat twice (Fig. 11 leaves this out;
 // docs/baseline-deviations.md D2).
 // A src with no route in this mode has ready = 0: it is held, not dropped.
 // No arbitration: two srcs firing into one dst is illegal, the configuration
