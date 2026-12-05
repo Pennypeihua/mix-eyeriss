@@ -149,8 +149,9 @@ module pe_load #(
     reg [NENTRY_W-1:0]   data_cnt;                  // data entries written in this packet
 
     // iact sliding-window buffer registers
-    reg [3:0]        tail_idx, tail_word;           // tail (committed packets)
-    reg [3:0]        pkt_start_idx, pkt_start_word; // tail when this packet started
+    reg [3:0]        tail_idx, tail_word;           // tail (committed packets); unchanged
+                                                    // from header to commit, so it is also
+                                                    // where the packet being written starts
     reg [3:0]        addr_wr_idx;                   // address index of the next address write
     reg [ADDR_W-1:0] last_addr_rel;                 // relative start of the last segment
 
@@ -226,12 +227,12 @@ module pe_load #(
     // weight = column index, address as sent
     assign addr_we    = do_addr;
     assign addr_waddr = IACT ? addr_wr_idx : addr_cnt[ADDR_AW-1:0];
-    assign addr_wdata = IACT ? ADDR_W'(pkt_start_word + addr_rel) : addr_rel;    // 4b add wraps mod 16
+    assign addr_wdata = IACT ? ADDR_W'(tail_word + addr_rel) : addr_rel;    // 4b add wraps mod 16
 
     // data SPad: iact words continue from the tail (4b add wraps mod 16);
     // dense values get count = 0 (§IV-A)
     assign data_we    = data_wr;
-    assign data_waddr = IACT ? DATA_AW'(pkt_start_word + data_cnt[3:0]) : data_cnt[DATA_AW-1:0];
+    assign data_waddr = IACT ? DATA_AW'(tail_word + data_cnt[3:0]) : data_cnt[DATA_AW-1:0];
     assign data_wdata = dense_unpack ? {{(ENTRY_W-8){1'b0}}, beat[elem_idx*8 +: 8]}
                       : IACT         ? beat[elem_idx*12 +: ENTRY_W]
                       : sparse_en    ? beat[ENTRY_W-1:0]
@@ -246,9 +247,10 @@ module pe_load #(
     wire commit    = empty_pkt || end_addr || end_data;
     assign pkt_done = commit;
 
-    // values of the packet being committed (header-only: straight from beat)
-    wire [3:0]            commit_start_idx  = empty_pkt ? (h_reset ? 4'd0 : tail_idx) : pkt_start_idx;
-    wire [3:0]            commit_start_word = empty_pkt ? (h_reset ? 4'd0 : tail_word) : pkt_start_word;
+    // values of the packet being committed (header-only: straight from beat;
+    // a reset header clears the tail in the same cycle, so the start is 0)
+    wire [3:0]            commit_start_idx  = (empty_pkt && h_reset) ? 4'd0 : tail_idx;
+    wire [3:0]            commit_start_word = (empty_pkt && h_reset) ? 4'd0 : tail_word;
     wire [NSEGMENT_W-1:0] commit_n_segment  = empty_pkt ? h_n_segment : pkt_n_segment;
     wire [NENTRY_W-1:0]   commit_n_entry    = empty_pkt ? h_n_entry : pkt_n_entry;
 
@@ -309,8 +311,6 @@ module pe_load #(
                     addr_cnt       <= 0;
                     data_cnt       <= 0;
                     loaded         <= 1'b0;
-                    pkt_start_idx  <= h_reset ? 4'd0 : tail_idx;
-                    pkt_start_word <= h_reset ? 4'd0 : tail_word;
                     addr_wr_idx    <= h_reset ? 4'd0 : tail_idx;
                     last_addr_rel  <= 0;
                     if (sparse_en && h_n_segment != 0) state <= S_ADDR;
