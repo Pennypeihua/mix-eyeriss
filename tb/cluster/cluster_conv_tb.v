@@ -261,9 +261,9 @@ module cluster_conv_tb;
     endtask
 
     task automatic run_layer();
-        integer P, be, R, E, M, sgn, isp, wsp, idcw, wdcw, c0u, c0s, n_segment, entries, v, p, s, q, k;
+        integer P, be, R, F, M, sgn, isp, wsp, idcw, wdcw, c0u, c0s, n_segment, entries, v, p, s, q, k;
         logic [39:0] w40;      // output entries are 40b: not through a 32b integer
-        r = $fscanf(fd, " %h %h %h %h %h %h %h %h %h %h %h %h %h %h", P, be, R, E, M, sgn, isp, wsp,
+        r = $fscanf(fd, " %h %h %h %h %h %h %h %h %h %h %h %h %h %h", P, be, R, F, M, sgn, isp, wsp,
                     idcw, wdcw, c0u, c0s, n_segment, entries);
         for (p = 0; p < 12; p = p + 1) begin r = $fscanf(fd, " %h", v); listen[p*2 +: 2] = v[1:0]; end
         for (s = 0; s < 4; s = s + 1)  begin r = $fscanf(fd, " %h", v); chain[s*2 +: 2] = v[1:0]; end

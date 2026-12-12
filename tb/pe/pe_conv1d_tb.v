@@ -84,7 +84,7 @@ module pe_conv1d_tb;
     integer fd, r, k, i;
     logic [7:0] tag;
     integer n_rows, n_win, n_ops_total, n_err, n_psum_checked;
-    integer c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wnc, c_w_n_entry, c_wdcw;
+    integer c_c0, c_u, c_s, c_m0, c_F, c_signed, c_wsp, c_wnc, c_w_n_entry, c_wdcw;
     integer c_c0u, c_c0s, c_n_segment, n_wa, n_wd;
     integer w_isp, w_inc, w_i_n_entry, w_idcw, n_ia, n_id, n_ops;
     integer load_cycles, compute_cycles;
@@ -256,7 +256,7 @@ module pe_conv1d_tb;
 
         while (!$feof(fd)) begin
             r = $fscanf(fd, " %c %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h", tag,
-                        c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wnc, c_w_n_entry, c_wdcw,
+                        c_c0, c_u, c_s, c_m0, c_F, c_signed, c_wsp, c_wnc, c_w_n_entry, c_wdcw,
                         c_c0u, c_c0s, c_n_segment, n_wa, n_wd);
             if (r == 16 && tag == "R") begin
                 // weights: once per row
@@ -270,7 +270,7 @@ module pe_conv1d_tb;
                 end
                 cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_segment = c_n_segment;
 
-                for (int e = 0; e < c_E; e = e + 1) begin
+                for (int e = 0; e < c_F; e = e + 1) begin
                     r = $fscanf(fd, " %c %h %h %h %h %h %h %h", tag, w_isp, w_inc, w_i_n_entry,
                                 w_idcw, n_ia, n_id, n_ops);
                     read_window();

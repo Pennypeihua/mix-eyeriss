@@ -100,15 +100,15 @@ def _start(bias, m, bits, layer, **pos):
 
 def conv1d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv1d", bias=None):
     """x: C0 × width iacts, W: M0 × C0 × S weights, bias: M0 values or None.
-    Returns M0 × E psums. Accumulation wraps at `bits` after every add, like
+    Returns M0 × F psums. Accumulation wraps at `bits` after every add, like
     the hardware."""
     c0, width = len(x), len(x[0])
     m0, s = len(W), len(W[0][0])
     assert all(len(W[m]) == c0 for m in range(m0))
-    E = out_width(width, s, u)
-    out = [[0] * E for _ in range(m0)]
+    F = out_width(width, s, u)
+    out = [[0] * F for _ in range(m0)]
     for m in range(m0):
-        for e in range(E):
+        for e in range(F):
             acc = _start(bias, m, bits, layer, f=0, e=e)
             for c in range(c0):
                 for k in range(s):
@@ -120,14 +120,14 @@ def conv1d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv1d", bias=None
 
 def conv2d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv2d", bias=None):
     """x: C × H × Wd, W: M × C × R × S, bias: M values or None. No padding.
-    Returns M × F × E."""
+    Returns M × E × F."""
     C, H, Wd = len(x), len(x[0]), len(x[0][0])
     M, R, S = len(W), len(W[0][0]), len(W[0][0][0])
-    F, E = out_width(H, R, u), out_width(Wd, S, u)
-    out = [[[0] * E for _ in range(F)] for _ in range(M)]
+    E, F = out_width(H, R, u), out_width(Wd, S, u)
+    out = [[[0] * F for _ in range(E)] for _ in range(M)]
     for m in range(M):
-        for f in range(F):
-            for e in range(E):
+        for f in range(E):
+            for e in range(F):
                 acc = _start(bias, m, bits, layer, f=f, e=e)
                 for c in range(C):
                     for r in range(R):
@@ -142,7 +142,7 @@ def conv2d_dw(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv2d_dw", bia
     """Depth-wise: x: C × H × Wd, W: C × R × S (one filter per channel),
     bias: C values or None.
     Channel multiplier 1 (docs/baseline-deviations.md). No padding. Returns
-    C × F × E. An overflow's layer name carries the channel, its c and m are 0."""
+    C × E × F. An overflow's layer name carries the channel, its c and m are 0."""
     assert len(W) == len(x)
     return [conv2d([x[c]], [[W[c]]], u, bits, f"{layer} ch{c}",
                    None if bias is None else [bias[c]])[0] for c in range(len(x))]
@@ -195,10 +195,10 @@ if __name__ == "__main__":
         x = rand_iact(rng, (C, H, Wd), 0.4, signed=bool(rng.getrandbits(1)))
         W = rand_weight(rng, (M, C, R, S), 0.4)
         ref = conv2d(x, W, u, bits=64)
-        F, E = out_width(H, R, u), out_width(Wd, S, u)
+        E, F = out_width(H, R, u), out_width(Wd, S, u)
         for m in range(M):
-            for f in range(F):
-                row_sum = [0] * E
+            for f in range(E):
+                row_sum = [0] * F
                 for r in range(R):
                     part = conv1d([x[c][f * u + r] for c in range(C)],
                                   [[W[m][c][r] for c in range(C)]], u, bits=64)[0]

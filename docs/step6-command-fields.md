@@ -23,19 +23,19 @@
 - **iact bank**：每趟寫一次、讀一次。寫入 run 全部寫完才開始讀取 run，base 都是 0，所以 bank 裡只有「這一趟」的 iact。
 - **psum bank**：一個 tile 的 psum。每個 tile 先寫 bias（B25），結束後由最後一趟送到 off-chip（B27）。
 - **weight**：GLB 不存，3 條純接線（Table II），每趟從 off-chip 直接送進 PE SPad。`pe_load` 在收到下一個 weight header 之前會保留 weight（`loaded` 只在新 header 或 clear 時才清掉）；不過「跨 tile 不重送 weight」這件事還沒測過。
-- **一個 cluster 的輸出**：4 個 column，各自產生一列 output row（PE(i, j) 拿 ifmap 第 i + U·j 列）。每個 column 的 psum bank 放 ⌈M/2⌉ × E 個 entry（E = output width；一個 entry 40b 放 2 個 psum）。
+- **一個 cluster 的輸出**：4 個 column，各自產生一列 output row（PE(i, j) 拿 ifmap 第 i + U·j 列）。每個 column 的 psum bank 放 ⌈M/2⌉ × F 個 entry（F = output width；一個 entry 40b 放 2 個 psum）。
 
 ### 0.2 可以沿哪個維度切
 
-| | (a) 依 M 切（output channel） | (b) 依 output row 切（下面叫 F） | (c) 兩種都支援 |
+| | (a) 依 M 切（output channel） | (b) 依 output row 切（下面叫 E） | (c) 兩種都支援 |
 |---|---|---|---|
-| 什麼情況需要 | ⌈M/2⌉·E > 384（B23），或 M > 32（PE 的 M0 上限，Fig. 17 psum SPad 32 個） | output row 比可用的 column 多（每個 cluster 4 列；鏈的話更少） | 兩種都超過 |
+| 什麼情況需要 | ⌈M/2⌉·F > 384（B23），或 M > 32（PE 的 M0 上限，Fig. 17 psum SPad 32 個） | output row 比可用的 column 多（每個 cluster 4 列；鏈的話更少） | 兩種都超過 |
 | tile 之間會變的 | weight、bias 值 | iact（不同的 ifmap 列） | 兩者 |
 | tile 之間不變的 | **iact** | **weight**、bias 值 | 看迴圈順序：內圈那個維度不變的資料可以留著 |
 | 不重載能省什麼 | iact 留在 GLB，每個 tile 只讀不寫 | P = 1 時 weight 留在 PE SPad，只送一次 | — |
 | 留得住的條件 | 這層全部 P 趟的 iact 都放得進一個 bank（Σ 長度 ≤ 512 entry）。P = 1 只要一趟放得下 | 只有 P = 1。P ≥ 2 時每趟換一組 C，weight 本來就每趟重送 | — |
 
-不同 output **width**（E）切成好幾段的方式我不建議放進這次：PE 的 window 本來就沿著 width 滑動，width 只受 psum bank 容量限制，而依 M 切就能解決這個限制。
+不同 output **width**（F）切成好幾段的方式我不建議放進這次：PE 的 window 本來就沿著 width 滑動，width 只受 psum bank 容量限制，而依 M 切就能解決這個限制。
 
 ### 0.3 每個選項 command 要多哪些欄位
 
@@ -46,13 +46,13 @@ agen 的 base / stride / repeat、bias 寫入，在各選項下需要的欄位�
 | (a) 依 M 切，iact 每個 tile 重送 | 不變：base 0，長度由資料流帶 | 不變：base 0、長度 W | 每個 tile 從 off-chip 寫新的 bias（off-chip 送哪一段 bias 是 TB 的事，GLB 只看 W） | 每個 tile 重送 | 只有 T |
 | (a') 依 M 切，iact 留在 GLB，**只限 P = 1** | tile 0 寫，之後每個 tile 只讀：base 0，長度用寫入時記下的 | 同上 | 同上 | 同上 | T + 1b「iact 留著」（或由「依 M 切且 P = 1」推出來） |
 | (a'') 依 M 切，iact 留在 GLB，P ≥ 2 也留 | 每趟寫到不同位址：第 q 趟讀取的 base = 前面各趟長度的和。要嘛 command 帶每趟 base（P × 9b × 3 bank），要嘛硬體記住每趟的起點（同樣多的 FF） | 同上 | 同上 | 同上 | T + 每個 cluster 3 × P × 9b（8×2、P = 15 時 6,480b） |
-| (b) 依 F 切 | 不變：base 0，長度由資料流帶 | 不變 | bias 值每個 tile 一樣，仍照 B25 每個 tile 從 off-chip 重寫 | P = 1 時可以只送一次 | T + 1b「weight 留著」（或由「依 F 切且 P = 1」推出來） |
+| (b) 依 E 切 | 不變：base 0，長度由資料流帶 | 不變 | bias 值每個 tile 一樣，仍照 B25 每個 tile 從 off-chip 重寫 | P = 1 時可以只送一次 | T + 1b「weight 留著」（或由「依 E 切且 P = 1」推出來） |
 | (c) 兩種 | 看迴圈順序 | 不變 | 不變 | 看迴圈順序 | T_M + T_F 兩個計數 + 1b 迴圈順序 + 上面的保留 bit |
 
 所有選項都還要決定的事：
 - **最後一個 tile 不滿怎麼辦**（M 不是 tile 大小的倍數，或 output row 不是 column 數的倍數）：
   - (1) golden 檢查必須整除，command 不用多欄位；
-  - (2) command 多帶一組「最後一個 tile」的值。依 M 切要帶 m0（6b，每顆 PE 的 PE cfg 一部分）和 W（9b）；依 F 切要帶這個 tile 用到幾個 column，listen / 鏈長 / 輸出 entry 數也會跟著變。
+  - (2) command 多帶一組「最後一個 tile」的值。依 M 切要帶 m0（6b，每顆 PE 的 PE cfg 一部分）和 W（9b）；依 E 切要帶這個 tile 用到幾個 column，listen / 鏈長 / 輸出 entry 數也會跟著變。
 - **輸出 entry 數**：每個 tile 都是 W（非鏈終點是 0），總數 T × W，不用多欄位。
 - **controller 等待條件**：B27 規定下一個 tile 要等最後一趟送完才開始，(a)(b)(c) 都一樣。
 
@@ -71,7 +71,7 @@ B19 的硬體有 iact bypass（§II：iact 可以不經 GLB，直接從 off-chip
 | weight router mode（1b） | 每個 router | — | 否 | 否 | 否 |
 | psum router mode（2b） | 每個 router | — | 是（跨 cluster 的鏈） | 否（4 個都一樣） | 否 |
 | 趟數 P | 每個 psum bank | — | 否 | 否 | — |
-| psum 區段長度 W（agen len，單位 psum bank entry，= ⌈m0/2⌉ × E） | 每個 psum bank | — | 否 | 否 | 否 |
+| psum 區段長度 W（agen len，單位 psum bank entry，= ⌈m0/2⌉ × F） | 每個 psum bank | — | 否 | 否 | 否 |
 | bias_en（bias 或 0） | 每個 psum bank | — | 是（只在跨 cluster 的鏈：非起點的 cluster 不寫 bias） | 否 | 否 |
 | 要不要做 bias run、要不要讀 psum | 每個 cluster（TB） | — | 是（跨 cluster 的鏈） | 否 | 否 |
 | 要不要寫回 psum | 每個 cluster（TB） | — | 否 | 否 | 由 P 決定（最後一趟不寫） |

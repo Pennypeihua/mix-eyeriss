@@ -51,7 +51,7 @@ from pe_load import encode_packet, iact_row_packets
 from pe_mapping import map_pe
 
 ROWS, COLS, N_IACT_ROUTERS = 3, 4, 3
-# a send order that blocks (R = 3, E = 4), found by a random search: router 1
+# a send order that blocks (R = 3, F = 4), found by a random search: router 1
 # sends all of row 4 before row 1 (each router still sends whole rows)
 DEADLOCK_ORDER = {
     0: [(0, 0), (0, 1), (0, 2), (0, 3), (3, 0), (3, 1), (3, 2), (3, 3)],
@@ -72,7 +72,7 @@ class DeadlockError(AssertionError):
 PE_BUF = 3                                # pe_load: 2-entry FIFO + beat register
 
 
-def check_deadlock(order, R, E, buf=PE_BUF, columns=None):
+def check_deadlock(order, R, F, buf=PE_BUF, columns=None):
     """order[r]: list of (PE indices, window e, packet beats) router r sends.
     columns: the psum chains as lists of PE indices (default: the R used rows
     of each column of one cluster); a chain may span clusters (mesh.py)."""
@@ -114,15 +114,15 @@ def check_deadlock(order, R, E, buf=PE_BUF, columns=None):
                         pend[p][0] = [e, 0, n - have]
                     moved = True
             e = ran[p] + 1
-            if e < E and got[p] >= e and out[col_of[p]] >= e - 1:
+            if e < F and got[p] >= e and out[col_of[p]] >= e - 1:
                 ran[p] = e
                 moved = True
         for j, col in enumerate(columns):
             e = out[j] + 1
-            if e < E and all(ran[p] >= e for p in col):
+            if e < F and all(ran[p] >= e for p in col):
                 out[j] = e
                 moved = True
-        if all(o == E - 1 for o in out) and all(pp[0] == len(s) for pp, s in zip(pos, order)):
+        if all(o == F - 1 for o in out) and all(pp[0] == len(s) for pp, s in zip(pos, order)):
             return
         if not moved:
             heads = {r: seq[pp[0]][:2] for r, (seq, pp) in enumerate(zip(order, pos)) if pp[0] < len(seq)}
@@ -130,8 +130,8 @@ def check_deadlock(order, R, E, buf=PE_BUF, columns=None):
 
 
 def layer(rng, C, M, H, Wd, R, S, C0, iact_dense, wght_dense, iact_signed, sparsity, bias=True):
-    F = H - R + 1
-    assert F == COLS and R <= ROWS and C % C0 == 0
+    E = H - R + 1
+    assert E == COLS and R <= ROWS and C % C0 == 0
     x = rand_iact(rng, (C, H, Wd), sparsity, iact_signed)
     W = rand_weight(rng, (M, C, R, S), sparsity)
     b = [rng.randint(-40000, 40000) for _ in range(M)] if bias else None
@@ -146,13 +146,13 @@ def build(L, order="window", expect_deadlock=False):
     The order must pass check_deadlock unless expect_deadlock (then it must fail)."""
     C, M, R, S, C0, P = L["C"], L["M"], L["R"], L["S"], L["C0"], L["P"]
     x, W = L["x"], L["W"]
-    E = L["Wd"] - S + 1
+    F = L["Wd"] - S + 1
     n_segment = math.ceil(S / 1)
     listen = [((i + j) % N_IACT_ROUTERS if i < R else 0) for i in range(ROWS) for j in range(COLS)]
     passes = []
-    psum = [[[0] * E for _ in range(M)] for _ in range(COLS)]       # per column: running psums
+    psum = [[[0] * F for _ in range(M)] for _ in range(COLS)]       # per column: running psums
     if L["bias"]:
-        psum = [[[L["bias"][m]] * E for m in range(M)] for _ in range(COLS)]
+        psum = [[[L["bias"][m]] * F for m in range(M)] for _ in range(COLS)]
     img0 = None
     for q in range(P):
         cs = range(q * C0, (q + 1) * C0)
@@ -166,12 +166,12 @@ def build(L, order="window", expect_deadlock=False):
                             layer=f"pass{q} PE({i},{j})")
                 img0 = m_.windows[0][0]
                 for m in range(M):                                  # the column chain
-                    for e in range(E):
+                    for e in range(F):
                         psum[j][m][e] = wrap(psum[j][m][e] + m_.ref[m][e])
                 if h not in rows_pkts:
                     segment_list = row_segments(xr, 1)
-                    segment_list += [[0] * C0] * max(0, E - 1 + n_segment - len(segment_list))
-                    rows_pkts[h] = iact_row_packets(segment_list[:E - 1 + n_segment], n_segment, L["iact_dense"])
+                    segment_list += [[0] * C0] * max(0, F - 1 + n_segment - len(segment_list))
+                    rows_pkts[h] = iact_row_packets(segment_list[:F - 1 + n_segment], n_segment, L["iact_dense"])
                 if i not in w_beats:
                     w_beats[i] = encode_packet("weight", img0["w_addr"] or [0] * img0["w_n_segment"],
                                                img0["w_data"], img0["w_n_entry"], L["wght_dense"], m0=img0["m0"])
@@ -181,15 +181,15 @@ def build(L, order="window", expect_deadlock=False):
         if isinstance(order, dict):
             sends = [(e, h) for r in sorted(order) for h, e in order[r]]
         elif order == "row":
-            sends = [(e, h) for h in sorted(rows_pkts) for e in range(E)]
+            sends = [(e, h) for h in sorted(rows_pkts) for e in range(F)]
         else:
-            sends = [(e, h) for e in range(E) for h in sorted(rows_pkts)]
+            sends = [(e, h) for e in range(F) for h in sorted(rows_pkts)]
         for e, h in sends:
             pes = [pe_index(i, h - i) for i in range(R) if 0 <= h - i < COLS]
             i_streams[h % N_IACT_ROUTERS] += frame(sum(1 << p for p in pes), rows_pkts[h][e])
             i_order[h % N_IACT_ROUTERS].append((pes, e, len(rows_pkts[h][e])))
         try:
-            check_deadlock(i_order, R, E)
+            check_deadlock(i_order, R, F)
             assert not expect_deadlock, "expected a deadlock"
         except DeadlockError:
             if not expect_deadlock:
@@ -199,7 +199,7 @@ def build(L, order="window", expect_deadlock=False):
         got = deliver(i_streams, listen, ROWS * COLS)
         for i in range(ROWS):
             for j in range(COLS):
-                want = [b for e in range(E) for b in rows_pkts[i + j][e]] if i < R else []
+                want = [b for e in range(F) for b in rows_pkts[i + j][e]] if i < R else []
                 assert got[pe_index(i, j)] == want, (q, i, j)
         for i in range(ROWS):
             assert deliver([w_streams[i]], [0] * COLS, COLS) == [w_beats.get(i, [])] * COLS
@@ -210,18 +210,18 @@ def build(L, order="window", expect_deadlock=False):
     ref = conv2d(x, W, 1, bias=L["bias"], layer="cluster")
     for j in range(COLS):                                           # chain == conv2d
         assert psum[j] == [ref[m][j] for m in range(M)], j
-    entries = -(-M // 2) * E
+    entries = -(-M // 2) * F
     check_psum_tile([entries * 2] * COLS)
     check_agen(PSUM["depth"], 0, entries, 0, 1)
     out = []
     for j in range(COLS):
         col = []
-        for e in range(E):
+        for e in range(F):
             v = [ref[m][j][e] for m in range(M)] + [0] * (M % 2)
             col += [(v[2 * k] & PSUM_LANE) | ((v[2 * k + 1] & PSUM_LANE) << 20) for k in range(len(v) // 2)]
         out.append(col)
-    bias = [bias_entries(L["bias"], M, E) if L["bias"] else [] for _ in range(COLS)]
-    cfg = dict(P=P, bias_en=int(bool(L["bias"])), R=R, E=E, M=M, iact_signed=int(L["iact_signed"]),
+    bias = [bias_entries(L["bias"], M, F) if L["bias"] else [] for _ in range(COLS)]
+    cfg = dict(P=P, bias_en=int(bool(L["bias"])), R=R, F=F, M=M, iact_signed=int(L["iact_signed"]),
                i_sparse=int(not L["iact_dense"]), w_sparse=int(not L["wght_dense"]),
                i_dcw=C0 if L["iact_dense"] else 0, w_dcw=-(-M // 2) if L["wght_dense"] else 0,
                c0u=C0, c0s=C0 * S, n_segment=n_segment, entries=entries, listen=listen, chain=[R] * COLS)
@@ -230,7 +230,7 @@ def build(L, order="window", expect_deadlock=False):
 
 # -----------------------------------------------------------------------------
 # tb/cluster/cluster_conv_tb.v vectors (hex):
-#   L <P> <bias_en> <R> <E> <M> <iact_signed> <i_sparse> <w_sparse> <i_dcw> <w_dcw>
+#   L <P> <bias_en> <R> <F> <M> <iact_signed> <i_sparse> <w_sparse> <i_dcw> <w_dcw>
 #     <c0u> <c0s> <n_segment> <psum entries per bank> <listen × 12> <chain length × 4>
 #   4 lines   bias stream per psum bank:  <n> <entries>
 #   per pass:  Q, then 3 lines weight stream per weight router, 3 lines iact
@@ -260,7 +260,7 @@ def write_vectors(layers, path, chain_override=None, mutate=None, order="window"
             c = v["cfg"]
             chain = chain_override or c["chain"]
             f.write("L " + " ".join(f"{c[k]:x}" for k in (
-                "P", "bias_en", "R", "E", "M", "iact_signed", "i_sparse", "w_sparse", "i_dcw", "w_dcw",
+                "P", "bias_en", "R", "F", "M", "iact_signed", "i_sparse", "w_sparse", "i_dcw", "w_dcw",
                 "c0u", "c0s", "n_segment", "entries"))
                 + " " + " ".join(f"{s:x}" for s in c["listen"]) + " " + " ".join(f"{s:x}" for s in chain) + "\n")
             for s in v["bias"]:

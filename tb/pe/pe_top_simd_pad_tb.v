@@ -78,7 +78,7 @@ module pe_top_simd_pad_tb;
     integer fd, r, k, e;
     logic [7:0] tag;
     integer n_rows, n_win, n_err, n_checked, n_ibeats_total, n_wbeats_total;
-    integer c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wdcw, c_c0u, c_c0s, c_n_segment, n_wb;
+    integer c_c0, c_u, c_s, c_m0, c_F, c_signed, c_wsp, c_wdcw, c_c0u, c_c0s, c_n_segment, n_wb;
     integer w_isp, w_idcw;
     integer n_out;
     integer e_pad = -1;
@@ -94,7 +94,7 @@ module pe_top_simd_pad_tb;
         logic [31:0] v0, v1, v2;
         integer j;
         for (k = 0; k < n_wb; k = k + 1) begin r = $fscanf(fd, " %h", v0); q_wbeat[k] = v0[23:0]; end
-        for (j = 0; j < c_E; j = j + 1) begin
+        for (j = 0; j < c_F; j = j + 1) begin
             r = $fscanf(fd, " %c %h %h %h", tag, w_isp, w_idcw, q_nib[j]);
             for (k = 0; k < q_nib[j]; k = k + 1) begin r = $fscanf(fd, " %h", v0); q_ibeat[j][k] = v0[23:0]; end
             for (k = 0; k < n_out; k = k + 1) begin
@@ -137,7 +137,7 @@ module pe_top_simd_pad_tb;
     task automatic feed_row();
         integer j, b;
         for (b = 0; b < n_wb; b = b + 1) send(1'b0, q_wbeat[b]);
-        for (j = 0; j < c_E; j = j + 1)
+        for (j = 0; j < c_F; j = j + 1)
             for (b = 0; b < q_nib[j]; b = b + 1) send(1'b1, q_ibeat[j][b]);
     endtask
 
@@ -190,7 +190,7 @@ module pe_top_simd_pad_tb;
 
     task automatic run_windows();
         integer j;
-        for (j = 0; j < c_E && !timed_out; j = j + 1) begin
+        for (j = 0; j < c_F && !timed_out; j = j + 1) begin
             win_enable = 1;
             @(negedge clk);
             while (!win_ready && !timed_out) begin tick(); @(negedge clk); end
@@ -226,7 +226,7 @@ module pe_top_simd_pad_tb;
 
         while (!$feof(fd)) begin
             r = $fscanf(fd, " %c %h %h %h %h %h %h %h %h %h %h %h %h", tag,
-                        c_c0, c_u, c_s, c_m0, c_E, c_signed, c_wsp, c_wdcw,
+                        c_c0, c_u, c_s, c_m0, c_F, c_signed, c_wsp, c_wdcw,
                         c_c0u, c_c0s, c_n_segment, n_wb);
             if (r == 13 && tag == "R") begin
                 n_out = (c_m0 + 1) / 2;
@@ -248,7 +248,7 @@ module pe_top_simd_pad_tb;
                 cfg_m0 = c_m0; iact_signed = c_signed;
 
                 wd = 0; timed_out = 0;
-                wd_limit = 400 * c_E * (c_m0 + 16) + 2000;
+                wd_limit = 400 * c_F * (c_m0 + 16) + 2000;
                 fork
                     feed_row();
                     run_windows();
@@ -258,7 +258,7 @@ module pe_top_simd_pad_tb;
                     repeat (2) @(posedge clk);
                     #1 rst_n = 1;
                 end
-                for (k = 0; k < c_E; k = k + 1) n_ibeats_total = n_ibeats_total + q_nib[k];
+                for (k = 0; k < c_F; k = k + 1) n_ibeats_total = n_ibeats_total + q_nib[k];
                 n_wbeats_total = n_wbeats_total + n_wb;
                 n_rows = n_rows + 1;
             end else if (r >= 2 && tag == "T") begin

@@ -131,28 +131,28 @@ def check_psum_chain(modes, dims):
 # -----------------------------------------------------------------------------
 def pe_work(xr, Wr, M, C0, S, iact_dense, wght_dense, signed, label, U=1):
     """One PE's row: iact packets per window, weight packet beats, psums."""
-    E = (len(xr[0]) - S) // U + 1
+    F = (len(xr[0]) - S) // U + 1
     n_segment = math.ceil(S / U)
     m = map_pe(xr, Wr, M, C0, S, U, signed, iact_dense, wght_dense, layer=label)
     img = m.windows[0][0]
     segment_list = row_segments(xr, U)
-    segment_list += [[0] * (C0 * U)] * max(0, E - 1 + n_segment - len(segment_list))
-    pkts = iact_row_packets(segment_list[:E - 1 + n_segment], n_segment, iact_dense)
+    segment_list += [[0] * (C0 * U)] * max(0, F - 1 + n_segment - len(segment_list))
+    pkts = iact_row_packets(segment_list[:F - 1 + n_segment], n_segment, iact_dense)
     w = encode_packet("weight", img["w_addr"] or [0] * img["w_n_segment"], img["w_data"], img["w_n_entry"], wght_dense, m0=img["m0"])
     return pkts, w, m.ref
 
 
-def out_entries(vals_per_m, M, E):
+def out_entries(vals_per_m, M, F):
     """Psum entries a column sends: per position e, {v[2k+1], v[2k]}."""
     col = []
-    for e in range(E):
+    for e in range(F):
         v = [vals_per_m[m][e] for m in range(M)] + [0] * (M % 2)
         col += [(v[2 * k] & PSUM_LANE) | ((v[2 * k + 1] & PSUM_LANE) << 20) for k in range(len(v) // 2)]
     return col
 
 
-def new_cluster(M, R_used, C0, S, iact_dense, wght_dense, signed, E, U=1):
-    return dict(P=1, bias_en=0, do_bias=0, psum_rd=0, psum_wr=0, entries=-(-M // 2) * E, R=R_used, M=M,
+def new_cluster(M, R_used, C0, S, iact_dense, wght_dense, signed, F, U=1):
+    return dict(P=1, bias_en=0, do_bias=0, psum_rd=0, psum_wr=0, entries=-(-M // 2) * F, R=R_used, M=M,
                 sgn=int(signed), isp=int(not iact_dense), wsp=int(not wght_dense),
                 idcw=C0 * U if iact_dense else 0, wdcw=-(-M // 2) if wght_dense else 0,
                 c0u=C0 * U, c0s=C0 * S, n_segment=math.ceil(S / U), imode=[UNI] * 3, wmode=[0] * 3, pmode=[0] * 4,
@@ -160,7 +160,7 @@ def new_cluster(M, R_used, C0, S, iact_dense, wght_dense, signed, E, U=1):
                 out=[[] for _ in range(4)])
 
 
-def finish(name, clusters, passes, iact_plan, weight_planes, columns, E, dims, psum_chains=None):
+def finish(name, clusters, passes, iact_plan, weight_planes, columns, F, dims, psum_chains=None):
     """Checks shared by every scenario, then the vector record.
     passes[q] = per cluster (3 weight streams, 3 iact streams).
     iact_plan[q] = (iact planes [(modes, origins, want)], per-router send orders).
@@ -176,7 +176,7 @@ def finish(name, clusters, passes, iact_plan, weight_planes, columns, E, dims, p
     check_psum_layout(psum_chains or [[k] for k in _clusters(dims)])
     for q, (planes, orders) in enumerate(iact_plan):
         try:                                  # orders: one send list per router
-            check_deadlock(orders, None, E, columns=columns)
+            check_deadlock(orders, None, F, columns=columns)
         except DeadlockError as err:
             raise MeshConfigError(f"{name} pass {q}: {err}") from None
     for c in clusters:
@@ -206,14 +206,14 @@ def scen_8b(rng):
     PE(0, j) takes ifmap row j, filter row 0, output row j. P = 2, no bias
     (the banks write zeros, B26)."""
     C, C0, M, H, Wd, S = 4, 2, 8, 4, 6, 3
-    E = Wd - S + 1
+    F = Wd - S + 1
     clusters, passes = [], [[None, None] for _ in range(C // C0)]
     planes = fig8_planes("8b", DIMS)
     iact_plan = [(planes, []) for _ in range(C // C0)]
     for k in range(2):
         x = rand_iact(rng, (C, H, Wd), 0.4, False)
         W = rand_weight(rng, (M, C, 1, S), 0.4)
-        cl = new_cluster(M, 1, C0, S, False, False, False, E)
+        cl = new_cluster(M, 1, C0, S, False, False, False, F)
         cl.update(P=C // C0, bias_en=0, do_bias=1, psum_rd=1, psum_wr=1, chain=[1] * PE_COLS)
         cl["listen"] = [(j % 3 if p < PE_COLS else 0) for p, j in ((p, p % PE_COLS) for p in range(N_PE))]
         for q in range(C // C0):
@@ -224,7 +224,7 @@ def scen_8b(rng):
                                      M, C0, S, False, False, False, f"8b c{k} q{q} PE(0,{j})")
                 want[pe_index(0, j)] = [b for pk in pkts for b in pk]
                 w_pkts.append(w)
-                for e in range(E):
+                for e in range(F):
                     i_streams[j % 3] += frame(1 << pe_index(0, j), pkts[e])
                     orders[j % 3].append(([k * N_PE + pe_index(0, j)], e, len(pkts[e])))
             # the order interleaves rows by window inside each router
@@ -235,10 +235,10 @@ def scen_8b(rng):
             passes[q][k] = (w_streams, i_streams)
             iact_plan[q][1].extend(orders)
         ref = conv2d(x, W, 1, layer=f"8b c{k}")
-        cl["out"] = [out_entries([ref[m][j] for m in range(M)], M, E) for j in range(PE_COLS)]
+        cl["out"] = [out_entries([ref[m][j] for m in range(M)], M, F) for j in range(PE_COLS)]
         clusters.append(cl)
     columns = [[k * N_PE + pe_index(0, j)] for k in range(2) for j in range(PE_COLS)]
-    return finish("8b", clusters, passes, iact_plan, None, columns, E, DIMS)
+    return finish("8b", clusters, passes, iact_plan, None, columns, F, DIMS)
 
 
 def _interleave(stream, order):
@@ -259,7 +259,7 @@ def scen_8d_chain(rng):
     rows its PEs need, unicast routers, several PEs per packet."""
     C, C0, M, R, S = 2, 2, 8, 6, 3
     H, Wd = R + PE_COLS - 1, 6
-    E = Wd - S + 1
+    F = Wd - S + 1
     x = rand_iact(rng, (C, H, Wd), 0.4, True)
     W = rand_weight(rng, (M, C, R, S), 0.4)
     bias = [rng.randint(-30000, 30000) for _ in range(M)]
@@ -268,12 +268,12 @@ def scen_8d_chain(rng):
     check_psum_chain(pm, DIMS)
     clusters, passes, orders_all = [], [[None, None]], []
     for k in range(2):
-        cl = new_cluster(M, 3, C0, S, False, False, True, E)
+        cl = new_cluster(M, 3, C0, S, False, False, True, F)
         cl["pmode"] = [pm[(k, 0)]] * 4
         cl["listen"] = [((i + j) % 3) for i in range(PE_ROWS) for j in range(PE_COLS)]
         if k == 0:
             cl.update(bias_en=1, do_bias=1, psum_rd=1)
-            cl["bias"] = [bias_entries(bias, M, E)] * 4
+            cl["bias"] = [bias_entries(bias, M, F)] * 4
         rows = {}
         w_streams = []
         for i in range(PE_ROWS):
@@ -285,7 +285,7 @@ def scen_8d_chain(rng):
                 rows.setdefault(h, (pkts, []))[1].append(pe_index(i, j))
             w_streams.append(frame(0b1111, w))
         i_streams, orders = [[] for _ in range(3)], [[] for _ in range(3)]
-        for e in range(E):
+        for e in range(F):
             for h in sorted(rows):
                 pkts, pes = rows[h]
                 i_streams[h % 3] += frame(sum(1 << p for p in pes), pkts[e])
@@ -296,10 +296,10 @@ def scen_8d_chain(rng):
         orders_all += orders
         clusters.append(cl)
     ref = conv2d(x, W, 1, bias=bias, layer="8d chain")
-    clusters[1]["out"] = [out_entries([ref[m][j] for m in range(M)], M, E) for j in range(PE_COLS)]
+    clusters[1]["out"] = [out_entries([ref[m][j] for m in range(M)], M, F) for j in range(PE_COLS)]
     columns = [[pe_index(i, j) for i in range(PE_ROWS)] + [N_PE + pe_index(i, j) for i in range(PE_ROWS)]
                for j in range(PE_COLS)]
-    return finish("8d+chain", clusters, passes, [(planes, orders_all)], None, columns, E, DIMS,
+    return finish("8d+chain", clusters, passes, [(planes, orders_all)], None, columns, F, DIMS,
                   psum_chains=[[(0, 0), (1, 0)]])
 
 
@@ -309,39 +309,39 @@ def scen_8c(rng, dims=DIMS, mode=BCAST, name="8c"):
     PE(k, i, j) has its own weights W[k][j][i], column (k, j) outputs
     bias + sum_i conv1d(x, W[k][j][i]) for its 8 output channels."""
     C0, M, S, Wd = 2, 8, 3, 6
-    E = Wd - S + 1
+    F = Wd - S + 1
     x = rand_iact(rng, (C0, Wd), 0.3, True)
     planes = [({k: mode for k in _clusters(dims)}, [(0, 0)], set(_clusters(dims)))]
     pkts, _, _ = pe_work(x, [[[1] * S] * C0] * M, M, C0, S, False, False, True, "8c iact")
     stream = []
     order = []
-    for e in range(E):
+    for e in range(F):
         stream += frame((1 << N_PE) - 1, pkts[e])
         order.append((list(range(2 * N_PE)), e, len(pkts[e])))
     clusters = []
     passes = [[None, None]]
     for k in range(2):
-        cl = new_cluster(M, 3, C0, S, False, False, True, E)
+        cl = new_cluster(M, 3, C0, S, False, False, True, F)
         cl.update(bias_en=1, do_bias=1, psum_rd=1, imode=[mode, UNI, UNI], listen=[0] * N_PE)
         w_streams = [[] for _ in range(3)]
         outs = []
         for j in range(PE_COLS):
             b = [rng.randint(-20000, 20000) for _ in range(M)]
-            acc = [[b[m]] * E for m in range(M)]
+            acc = [[b[m]] * F for m in range(M)]
             for i in range(PE_ROWS):
                 Wij = rand_weight(rng, (M, C0, S), 0.4)
                 _, w, ref = pe_work(x, Wij, M, C0, S, False, False, True, f"8c c{k} PE({i},{j})")
-                acc = [[wrap(acc[m][e] + ref[m][e]) for e in range(E)] for m in range(M)]
+                acc = [[wrap(acc[m][e] + ref[m][e]) for e in range(F)] for m in range(M)]
                 w_streams[i] += frame(1 << j, w)
-            cl["bias"][j] = bias_entries(b, M, E)
-            outs.append(out_entries(acc, M, E))
+            cl["bias"][j] = bias_entries(b, M, F)
+            outs.append(out_entries(acc, M, F))
         cl["out"] = outs
         want = {p: [bb for pk in pkts for bb in pk] for p in range(N_PE)}
         check_local([stream, [], []], cl["listen"], want)
         passes[0][k] = (w_streams, [stream if k == 0 else [], [], []])
         clusters.append(cl)
     columns = [[k * N_PE + pe_index(i, j) for i in range(PE_ROWS)] for k in range(2) for j in range(PE_COLS)]
-    return finish(name, clusters, passes, [(planes, [order])], None, columns, E, dims)
+    return finish(name, clusters, passes, [(planes, [order])], None, columns, F, dims)
 
 
 def scen_8e(rng, dims=DIMS, mode=BCAST, name="8e"):
@@ -350,7 +350,7 @@ def scen_8e(rng, dims=DIMS, mode=BCAST, name="8e"):
     (mask 0x00F / 0x0F0), R = 2, chain length 2. Column (k, j) computes its own
     8 output channels of a 2-row CONV (one output row)."""
     C0, M, R, S, Wd = 2, 8, 2, 3, 6
-    E = Wd - S + 1
+    F = Wd - S + 1
     x = rand_iact(rng, (C0, R, Wd), 0.3, False)
     planes = [({k: mode for k in _clusters(dims)}, [(0, 0)], set(_clusters(dims)))] * 2
     pk = [pe_work([x[c][i] for c in range(C0)], [[[1] * S] * C0] * M, M, C0, S, False, False, False,
@@ -359,12 +359,12 @@ def scen_8e(rng, dims=DIMS, mode=BCAST, name="8e"):
     orders = [[], []]
     for i in range(R):
         mask = 0xF << (PE_COLS * i)
-        for e in range(E):
+        for e in range(F):
             streams[i] += frame(mask, pk[i][e])
             orders[i].append(([k * N_PE + pe_index(i, j) for k in range(2) for j in range(PE_COLS)], e, len(pk[i][e])))
     clusters, passes = [], [[None, None]]
     for k in range(2):
-        cl = new_cluster(M, R, C0, S, False, False, False, E)
+        cl = new_cluster(M, R, C0, S, False, False, False, F)
         cl.update(bias_en=1, do_bias=1, psum_rd=1, imode=[mode, mode, UNI], chain=[R] * PE_COLS)
         cl["listen"] = [(p // PE_COLS if p // PE_COLS < R else 0) for p in range(N_PE)]
         w_streams = [[] for _ in range(3)]
@@ -377,15 +377,15 @@ def scen_8e(rng, dims=DIMS, mode=BCAST, name="8e"):
                                   M, C0, S, False, False, False, f"8e c{k} PE({i},{j})")
                 w_streams[i] += frame(1 << j, w)
             ref = conv2d(x, Wg, 1, bias=b, layer=f"8e c{k} col {j}")
-            cl["bias"][j] = bias_entries(b, M, E)
-            outs.append(out_entries([ref[m][0] for m in range(M)], M, E))
+            cl["bias"][j] = bias_entries(b, M, F)
+            outs.append(out_entries([ref[m][0] for m in range(M)], M, F))
         cl["out"] = outs
         want = {pe_index(i, j): [bb for p_ in pk[i] for bb in p_] for i in range(R) for j in range(PE_COLS)}
         check_local([streams[0], streams[1], []], cl["listen"], want)
         passes[0][k] = (w_streams, streams if k == 0 else [[], [], []])
         clusters.append(cl)
     columns = [[k * N_PE + pe_index(i, j) for i in range(R)] for k in range(2) for j in range(PE_COLS)]
-    return finish(name, clusters, passes, [(planes, orders)], None, columns, E, dims)
+    return finish(name, clusters, passes, [(planes, orders)], None, columns, F, dims)
 
 
 # -----------------------------------------------------------------------------
@@ -403,16 +403,16 @@ def scen_dw(rng, dims=DIMS_H):
     over H to cluster 1's (weight mode H multicast in both)."""
     C0, M, R, S, Wd = 1, 1, 3, 3, 6
     H = 4 * 2 + R - 1
-    E = Wd - S + 1
+    F = Wd - S + 1
     x = rand_iact(rng, (1, H, Wd), 0.3, False)
     W = rand_weight(rng, (1, R, S), 0.3)
     b = [rng.randint(-20000, 20000)]
-    ref = conv2d_dw(x, W, 1, bias=b, layer="dw")[0]                 # F × E
+    ref = conv2d_dw(x, W, 1, bias=b, layer="dw")[0]                 # E × F
     iplanes = [({k: UNI for k in _clusters(dims)}, _clusters(dims), set(_clusters(dims)))]
     wplanes = [({k: 1 for k in _clusters(dims)}, [(0, 0)], set(_clusters(dims)))] * R
     clusters, passes, orders_all = [], [[None, None]], []
     for k in range(2):
-        cl = new_cluster(M, R, C0, S, False, False, False, E)
+        cl = new_cluster(M, R, C0, S, False, False, False, F)
         cl.update(bias_en=1, do_bias=1, psum_rd=1, wmode=[1, 1, 1])
         cl["listen"] = [((i + j) % 3) for i in range(PE_ROWS) for j in range(PE_COLS)]
         rows, w_streams = {}, []
@@ -424,20 +424,20 @@ def scen_dw(rng, dims=DIMS_H):
                 rows.setdefault(h, (pkts, []))[1].append(pe_index(i, j))
             w_streams.append(frame(0b1111, w) if k == 0 else [])
         i_streams, orders = [[] for _ in range(3)], [[] for _ in range(3)]
-        for e in range(E):
+        for e in range(F):
             for h in sorted(rows):
                 pkts, pes = rows[h]
                 i_streams[h % 3] += frame(sum(1 << p for p in pes), pkts[e])
                 orders[h % 3].append(([k * N_PE + p for p in pes], e, len(pkts[e])))
         check_local(i_streams, cl["listen"],
                     {p: [bb for pk in rows[h][0] for bb in pk] for h in rows for p in rows[h][1]})
-        cl["bias"] = [bias_entries(b, M, E)] * 4
-        cl["out"] = [out_entries([ref[4 * k + j]], M, E) for j in range(PE_COLS)]
+        cl["bias"] = [bias_entries(b, M, F)] * 4
+        cl["out"] = [out_entries([ref[4 * k + j]], M, F) for j in range(PE_COLS)]
         passes[0][k] = (w_streams, i_streams)
         orders_all += orders
         clusters.append(cl)
     columns = [[k * N_PE + pe_index(i, j) for i in range(R)] for k in range(2) for j in range(PE_COLS)]
-    return finish("dw (weight H mcast)", clusters, passes, [(iplanes, orders_all)], wplanes, columns, E, dims)
+    return finish("dw (weight H mcast)", clusters, passes, [(iplanes, orders_all)], wplanes, columns, F, dims)
 
 
 def scen_fc(rng, dims=DIMS_H):
@@ -449,7 +449,7 @@ def scen_fc(rng, dims=DIMS_H):
     per packet)."""
     C0, M0, S = 2, 8, 6
     C, G = C0 * PE_ROWS, 2 * PE_COLS
-    E = 1
+    F = 1
     x = rand_iact(rng, (C, 1, S), 0.3, True)
     W = rand_weight(rng, (M0 * G, C, 1, S), 0.4)
     b = [rng.randint(-20000, 20000) for _ in range(M0 * G)]
@@ -464,7 +464,7 @@ def scen_fc(rng, dims=DIMS_H):
         orders[i].append(([k * N_PE + pe_index(i, j) for k in range(2) for j in range(PE_COLS)], 0, len(pk[i][0])))
     clusters, passes = [], [[None, None]]
     for k in range(2):
-        cl = new_cluster(M0, PE_ROWS, C0, S, False, False, True, E)
+        cl = new_cluster(M0, PE_ROWS, C0, S, False, False, True, F)
         cl.update(bias_en=1, do_bias=1, psum_rd=1, imode=[HMC] * 3, wmode=[0, 0, 0])
         cl["listen"] = [p // PE_COLS for p in range(N_PE)]
         w_streams = [[] for _ in range(3)]
@@ -476,8 +476,8 @@ def scen_fc(rng, dims=DIMS_H):
                 xr = [x[c][0] for c in range(C0 * i, C0 * i + C0)]
                 _, w, _ = pe_work(xr, Wr, M0, C0, S, False, False, True, f"fc c{k} PE({i},{j})")
                 w_streams[i] += frame(1 << j, w)
-            cl["bias"][j] = bias_entries(b[g * M0:(g + 1) * M0], M0, E)
-            outs.append(out_entries([[ref[g * M0 + m]] for m in range(M0)], M0, E))
+            cl["bias"][j] = bias_entries(b[g * M0:(g + 1) * M0], M0, F)
+            outs.append(out_entries([[ref[g * M0 + m]] for m in range(M0)], M0, F))
         cl["out"] = outs
         want = {pe_index(i, j): pk[i][0] for i in range(PE_ROWS) for j in range(PE_COLS)}
         check_local(streams, cl["listen"], want)
@@ -486,7 +486,7 @@ def scen_fc(rng, dims=DIMS_H):
     columns = [[k * N_PE + pe_index(i, j) for i in range(PE_ROWS)] for k in range(2) for j in range(PE_COLS)]
     wplanes = [({k: 0 for k in _clusters(dims)}, _clusters(dims), set(_clusters(dims)))] * PE_ROWS
     return finish("fc (iact H mcast, weight unicast)", clusters, passes, [(iplanes, orders)], wplanes,
-                  columns, E, dims)
+                  columns, F, dims)
 
 
 def scenarios_1x2(seed=1):
@@ -517,7 +517,7 @@ def scen_9c(rng):
     weights are the sum (synthetic, like 8c; the reference is fc() with the
     summed weights)."""
     C0, M0, S = 2, 8, 6
-    E = 1
+    F = 1
     x = rand_iact(rng, (C0, 1, S), 0.3, True)
     planes = [({k: BCAST for k in _clusters(DIMS_8)}, [(0, 0)], set(_clusters(DIMS_8)))]
     pk = pe_work([x[c][0] for c in range(C0)], [[[1] * S] * C0] * M0, M0, C0, S, False, False, True, "9c iact")[0]
@@ -525,7 +525,7 @@ def scen_9c(rng):
     order = [(list(range(NC8 * N_PE)), 0, len(pk[0]))]
     clusters, passes = [], _empty_passes()
     for k in range(NC8):
-        cl = new_cluster(M0, PE_ROWS, C0, S, False, False, True, E)
+        cl = new_cluster(M0, PE_ROWS, C0, S, False, False, True, F)
         cl.update(bias_en=1, do_bias=1, psum_rd=1, imode=[BCAST, UNI, UNI], listen=[0] * N_PE)
         w_streams = [[] for _ in range(3)]
         for j in range(PE_COLS):
@@ -538,14 +538,14 @@ def scen_9c(rng):
                      for c in range(C0)] for m in range(M0)]
             b = [rng.randint(-20000, 20000) for _ in range(M0)]
             ref = fc(x, Wsum, bias=b, layer=f"9c c{k} col {j}")
-            cl["bias"][j] = bias_entries(b, M0, E)
-            cl["out"][j] = out_entries([[v] for v in ref], M0, E)
+            cl["bias"][j] = bias_entries(b, M0, F)
+            cl["out"][j] = out_entries([[v] for v in ref], M0, F)
         check_local([stream, [], []], cl["listen"], {p: pk[0] for p in range(N_PE)})
         passes[0][k] = (w_streams, [stream if k == 0 else [], [], []])
         clusters.append(cl)
     columns = [[k * N_PE + pe_index(i, j) for i in range(PE_ROWS)] for k in range(NC8) for j in range(PE_COLS)]
     wplanes = [({k: 0 for k in _clusters(DIMS_8)}, _clusters(DIMS_8), set(_clusters(DIMS_8)))] * PE_ROWS
-    return finish("9c FC", clusters, passes, [(planes, [order])], wplanes, columns, E, DIMS_8)
+    return finish("9c FC", clusters, passes, [(planes, [order])], wplanes, columns, F, DIMS_8)
 
 
 def scen_9a(rng):
@@ -556,7 +556,7 @@ def scen_9a(rng):
     the same in every cluster. Weights: each cluster from its own source to its
     own PEs (weight routers unicast, PE row i shares filter row i)."""
     C0, M0, R, S, H, Wd = 2, 8, 3, 3, 6, 6
-    E = Wd - S + 1
+    F = Wd - S + 1
     x = rand_iact(rng, (C0, H, Wd), 0.4, False)
     rows = {}
     for h in range(H):
@@ -564,7 +564,7 @@ def scen_9a(rng):
                      f"9a row {h}")[0]
         rows[h] = pk
     streams, orders = [[] for _ in range(3)], [[] for _ in range(3)]
-    for e in range(E):
+    for e in range(F):
         for h in range(H):
             pes = [pe_index(i, h - i) for i in range(R) if 0 <= h - i < PE_COLS]
             streams[h % 3] += frame(sum(1 << p for p in pes), rows[h][e])
@@ -576,7 +576,7 @@ def scen_9a(rng):
     for k in range(NC8):
         Wk = rand_weight(rng, (M0, C0, R, S), 0.4)
         b = [rng.randint(-20000, 20000) for _ in range(M0)]
-        cl = new_cluster(M0, R, C0, S, False, False, False, E)
+        cl = new_cluster(M0, R, C0, S, False, False, False, F)
         cl.update(bias_en=1, do_bias=1, psum_rd=1, imode=[BCAST] * 3, listen=listen)
         w_streams = []
         for i in range(R):
@@ -584,14 +584,14 @@ def scen_9a(rng):
                               M0, C0, S, False, False, False, f"9a c{k} row {i}")
             w_streams.append(frame(0b1111, w))
         ref = conv2d(x, Wk, 1, bias=b, layer=f"9a c{k}")
-        cl["bias"] = [bias_entries(b, M0, E)] * 4
-        cl["out"] = [out_entries([ref[m][j] for m in range(M0)], M0, E) for j in range(PE_COLS)]
+        cl["bias"] = [bias_entries(b, M0, F)] * 4
+        cl["out"] = [out_entries([ref[m][j] for m in range(M0)], M0, F) for j in range(PE_COLS)]
         check_local(streams, listen, want)
         passes[0][k] = (w_streams, streams if k == 0 else [[], [], []])
         clusters.append(cl)
     columns = [[k * N_PE + pe_index(i, j) for i in range(R)] for k in range(NC8) for j in range(PE_COLS)]
     wplanes = [({k: 0 for k in _clusters(DIMS_8)}, _clusters(DIMS_8), set(_clusters(DIMS_8)))] * R
-    return finish("9a CONV", clusters, passes, [(planes, orders)], wplanes, columns, E, DIMS_8)
+    return finish("9a CONV", clusters, passes, [(planes, orders)], wplanes, columns, F, DIMS_8)
 
 
 def scen_chain11(rng):
@@ -604,9 +604,9 @@ def scen_chain11(rng):
     PEs of different clusters at different positions are stored in each
     cluster's own GLB and sent unicast (U19)."""
     C0, M0, R, S, U = 1, 12, 11, 11, 4
-    F = 4
-    H = Wd = R + U * (F - 1)
-    E = (Wd - S) // U + 1
+    E = 4
+    H = Wd = R + U * (E - 1)
+    F = (Wd - S) // U + 1
     x = rand_iact(rng, (1, H, Wd), 0.4, False)
     planes = [({k: UNI for k in _clusters(DIMS_8)}, _clusters(DIMS_8), set(_clusters(DIMS_8)))]
     pmodes = {}
@@ -623,16 +623,16 @@ def scen_chain11(rng):
                 r = 4 * hh + q
                 k = _k(r, c)
                 used = 3 if q < 3 else R - 9
-                cl = new_cluster(M0, used, C0, S, True, False, False, E, U)
+                cl = new_cluster(M0, used, C0, S, True, False, False, F, U)
                 cl["chain"] = [used] * PE_COLS
                 pm = (0b10 if q == 0 else 0b11 if q < 3 else 0b01)
                 cl["pmode"] = [pm] * 4
                 pmodes[(r, c)] = pm
                 if q == 0:
                     cl.update(bias_en=1, do_bias=1, psum_rd=1)
-                    cl["bias"] = [bias_entries(b, M0, E)] * 4
+                    cl["bias"] = [bias_entries(b, M0, F)] * 4
                 if q == 3:
-                    cl["out"] = [out_entries([ref[m][j] for m in range(M0)], M0, E) for j in range(PE_COLS)]
+                    cl["out"] = [out_entries([ref[m][j] for m in range(M0)], M0, F) for j in range(PE_COLS)]
                 rows_, w_streams = {}, []
                 listen = [0] * N_PE
                 for ip in range(used):
@@ -648,7 +648,7 @@ def scen_chain11(rng):
                 w_streams += [[]] * (3 - used)
                 cl["listen"] = listen
                 i_streams, orders = [[] for _ in range(3)], [[] for _ in range(3)]
-                for e in range(E):
+                for e in range(F):
                     for h in sorted(rows_):
                         pkts, pes = rows_[h]
                         i_streams[h % 3] += frame(sum(1 << p_ for p_ in pes), pkts[e])
@@ -661,7 +661,7 @@ def scen_chain11(rng):
             columns += chain_cols
     check_psum_chain_any(pmodes, chains)
     return finish("chain over 4 clusters (R = S = 11, U = 4)", clusters, passes, [(planes, orders_all)], None,
-                  columns, E, DIMS_8, psum_chains=chains)
+                  columns, F, DIMS_8, psum_chains=chains)
 
 
 def check_psum_chain_any(pmodes, chains):
@@ -682,7 +682,7 @@ def scen_9b(rng):
     row's column-0 cluster sending over H to both clusters of the row (B7)."""
     C0, M, R, S, Wd = 1, 1, 3, 3, 6
     H = 4 * NC8 + R - 1
-    E = Wd - S + 1
+    F = Wd - S + 1
     x = rand_iact(rng, (1, H, Wd), 0.3, False)
     W = rand_weight(rng, (1, R, S), 0.3)
     b = [rng.randint(-20000, 20000)]
@@ -691,7 +691,7 @@ def scen_9b(rng):
     wplanes = [({k: 1 for k in _clusters(DIMS_8)}, [(r, 0) for r in range(DIMS_8[0])], set(_clusters(DIMS_8)))] * R
     clusters, passes, orders_all = [], _empty_passes(), []
     for k in range(NC8):
-        cl = new_cluster(M, R, C0, S, False, False, False, E)
+        cl = new_cluster(M, R, C0, S, False, False, False, F)
         cl.update(bias_en=1, do_bias=1, psum_rd=1, wmode=[1, 1, 1])
         cl["listen"] = [((i + j) % 3) for i in range(PE_ROWS) for j in range(PE_COLS)]
         rows, w_streams = {}, []
@@ -703,20 +703,20 @@ def scen_9b(rng):
                 rows.setdefault(h, (pkts, []))[1].append(pe_index(i, j))
             w_streams.append(frame(0b1111, w) if k % 2 == 0 else [])
         i_streams, orders = [[] for _ in range(3)], [[] for _ in range(3)]
-        for e in range(E):
+        for e in range(F):
             for h in sorted(rows):
                 pkts, pes = rows[h]
                 i_streams[h % 3] += frame(sum(1 << p_ for p_ in pes), pkts[e])
                 orders[h % 3].append(([k * N_PE + p_ for p_ in pes], e, len(pkts[e])))
         check_local(i_streams, cl["listen"],
                     {p_: [bb for pk in rows[h][0] for bb in pk] for h in rows for p_ in rows[h][1]})
-        cl["bias"] = [bias_entries(b, M, E)] * 4
-        cl["out"] = [out_entries([ref[4 * k + j]], M, E) for j in range(PE_COLS)]
+        cl["bias"] = [bias_entries(b, M, F)] * 4
+        cl["out"] = [out_entries([ref[4 * k + j]], M, F) for j in range(PE_COLS)]
         passes[0][k] = (w_streams, i_streams)
         orders_all += orders
         clusters.append(cl)
     columns = [[k * N_PE + pe_index(i, j) for i in range(R)] for k in range(NC8) for j in range(PE_COLS)]
-    return finish("9b DW", clusters, passes, [(iplanes, orders_all)], wplanes, columns, E, DIMS_8)
+    return finish("9b DW", clusters, passes, [(iplanes, orders_all)], wplanes, columns, F, DIMS_8)
 
 
 def scenarios_8x2(seed=2):

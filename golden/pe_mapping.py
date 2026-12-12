@@ -85,7 +85,7 @@ class PEMapping:
     W: list                      # M0 × C0 × S weights
     windows: list                # per window: (SPad images, MAC op stream)
     loads: list                  # per window: segments written before it
-    ref: list                    # M0 × E expected psums (20b)
+    ref: list                    # M0 × F expected psums (20b)
     weight_pairs: int = 0
     iact_words: list = field(default_factory=list)   # stored iact words per window
 

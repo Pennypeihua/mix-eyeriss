@@ -107,10 +107,10 @@ def tiled(name, L, T):
         tiles.append(_tile(v))
     # the tiles together are the whole layer: conv2d over all M
     ref = Mh.conv2d(L["x"], L["W"], 1, bias=L["bias"], layer=name)
-    E = L["Wd"] - L["S"] + 1
+    F = L["Wd"] - L["S"] + 1
     for t, tl in enumerate(tiles):
         for j in range(C.COLS):
-            want = Mh.out_entries([ref[m][j] for m in range(t * m0, (t + 1) * m0)], m0, E)
+            want = Mh.out_entries([ref[m][j] for m in range(t * m0, (t + 1) * m0)], m0, F)
             _need(tl["out"][0][j] == want, f"{name}: tile {t} column {j} is not the slice of the whole layer")
     return dict(name=name, dims=(1, 1), clusters=[cl], tiles=tiles, M=M)
 

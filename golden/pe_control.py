@@ -121,13 +121,13 @@ def pe_conv1d(x, W, u, iact_dense=False, wght_dense=False):
     """Returns (windows, loads): windows[e] = (images, ops) of window e,
     loads[e] = segment indices written into the iact SPad before window e."""
     c0, s = len(x), len(W[0][0])
-    E = (len(x[0]) - s) // u + 1
+    F = (len(x[0]) - s) // u + 1
     n_segment = math.ceil(s / u)
     segment_list = row_segments(x, u)
-    segment_list += [[0] * (c0 * u)] * max(0, E - 1 + n_segment - len(segment_list))
+    segment_list += [[0] * (c0 * u)] * max(0, F - 1 + n_segment - len(segment_list))
     Wm = weight_matrix(W)
     windows, loads = [], []
-    for e in range(E):
+    for e in range(F):
         loads.append(list(range(n_segment)) if e == 0 else [e + n_segment - 1])
         windows.append(pe_window_ops(segment_list[e:e + n_segment], Wm, c0 * u, c0 * s, iact_dense, wght_dense))
     return windows, loads
@@ -135,7 +135,7 @@ def pe_conv1d(x, W, u, iact_dense=False, wght_dense=False):
 
 # -----------------------------------------------------------------------------
 # PE 1D-conv vectors for tb/pe/pe_conv1d_tb.v (v1 = full iact reload per window)
-#   R <c0> <u> <s> <m0> <E> <iact_signed> <w_sparse> <w_n_segment> <w_n_entry> <w_dcw>
+#   R <c0> <u> <s> <m0> <F> <iact_signed> <w_sparse> <w_n_segment> <w_n_entry> <w_dcw>
 #     <c0u> <c0s> <n_segment> <n_waddr> <n_wdata>
 #   <weight addr entries> <weight data entries>
 #   per window:
@@ -207,7 +207,7 @@ def write_conv1d_vectors(out_dir, seed=0, cases=None, name="pe_conv1d"):
 # pe_top vectors for tb/pe/pe_top_conv1d_tb.v: the same rows as above, sent
 # through the PE input ports as load packets (golden/pe_load.py), plus a psum
 # coming from the PE below for every window (Eyeriss v2 §III-C-3).
-#   R <c0> <u> <s> <m0> <E> <iact_signed> <w_sparse> <w_dcw> <c0u> <c0s> <n_segment> <n_wbeats>
+#   R <c0> <u> <s> <m0> <F> <iact_signed> <w_sparse> <w_dcw> <c0u> <c0s> <n_segment> <n_wbeats>
 #   <weight packet beats>
 #   per window:
 #   W <i_sparse> <i_dcw> <n_ibeats>
