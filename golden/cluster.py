@@ -14,15 +14,15 @@
 #          ifmap row h is held by bank / router h % 3; PE(i, j) listens to
 #          router (i + j) % 3; every packet is framed with a routing beat whose
 #          mask = the PEs on diagonal i + j = h.
-#          Router r sends window by window: for e: for h of r (ascending):
-#          the packet of window e of row h. (A whole row before the next one
+#          Router r sends window by window: for f: for h of r (ascending):
+#          the packet of window f of row h. (A whole row before the next one
 #          would deadlock: PEs of different rows share a psum column.)
 #   weight off-chip -> weight router i -> noc_local of PE row i, mask 1111
 #   psum   bias (off-chip) -> psum bank j (write run 0); pass q: bank j ->
 #          psum router j -> PE(0, j) ... PE(R-1, j) -> psum router j -> bank j
 #          (write run q+1), the last pass -> off-chip (B25-B27).
 # Expected output = conv.conv2d(x, W, 1, bias): column j sends output row j,
-# per position e ceil(M/2) entries {out[2k+1], out[2k]}.
+# per position f ceil(M/2) entries {out[2k+1], out[2k]}.
 #
 # Deadlock check (U17): check_deadlock() plays a send order beat by beat with
 # the rules of noc_local / pe_load / pe_top / the column chain:
@@ -30,12 +30,12 @@
 #     of the mask has a free input FIFO entry (noc_local, all at once);
 #   a PE buffers up to PE_BUF beats it cannot write yet: the 2-entry input FIFO
 #     plus the beat register of pe_load (the header waits there for room);
-#   a PE writes the packet of window e once it has computed window e-1 (the
+#   a PE writes the packet of window f once it has computed window f-1 (the
 #     sliding-window buffer holds one window; the oldest segment is dropped when the
 #     computation ends); window 0 is the reset packet, always written;
-#   a PE computes window e once it has written that packet and its column has
-#     sent window e-1 out;
-#   a column sends window e out once all its PEs have computed it.
+#   a PE computes window f once it has written that packet and its column has
+#     sent window f-1 out;
+#   a column sends window f out once all its PEs have computed it.
 # GLB, weights and the off-chip side are assumed never to block. The order
 # build() uses must pass; an order flagged here must also hang in the RTL.
 
@@ -91,11 +91,11 @@ def check_deadlock(order, R, F, buf=PE_BUF, columns=None):
         for r, seq in enumerate(order):
             k, beat = pos[r]
             if k < len(seq):
-                pes, e, n = seq[k]
+                pes, f, n = seq[k]
                 if all(occ[p] < buf for p in pes):
                     for p in pes:
                         if beat == 0:
-                            pend[p].append([e, 0, n])
+                            pend[p].append([f, 0, n])
                         pend[p][-1][1] += 1
                         occ[p] += 1
                     pos[r] = [k + 1, 0] if beat + 1 == n else [k, beat + 1]
@@ -103,24 +103,24 @@ def check_deadlock(order, R, F, buf=PE_BUF, columns=None):
         for p in used:
             # write buffered beats of the oldest pending packet once there is room
             if pend[p]:
-                e, have, n = pend[p][0]
-                assert e == got[p] + 1, f"PE {p} gets window {e} after {got[p]}"
-                if (e == 0 or ran[p] >= e - 1) and occ[p] > 0:
+                f, have, n = pend[p][0]
+                assert f == got[p] + 1, f"PE {p} gets window {f} after {got[p]}"
+                if (f == 0 or ran[p] >= f - 1) and occ[p] > 0:
                     occ[p] -= have
                     if have == n:
-                        got[p] = e
+                        got[p] = f
                         pend[p].pop(0)
                     else:
-                        pend[p][0] = [e, 0, n - have]
+                        pend[p][0] = [f, 0, n - have]
                     moved = True
-            e = ran[p] + 1
-            if e < F and got[p] >= e and out[col_of[p]] >= e - 1:
-                ran[p] = e
+            f = ran[p] + 1
+            if f < F and got[p] >= f and out[col_of[p]] >= f - 1:
+                ran[p] = f
                 moved = True
         for j, col in enumerate(columns):
-            e = out[j] + 1
-            if e < F and all(ran[p] >= e for p in col):
-                out[j] = e
+            f = out[j] + 1
+            if f < F and all(ran[p] >= f for p in col):
+                out[j] = f
                 moved = True
         if all(o == F - 1 for o in out) and all(pp[0] == len(s) for pp, s in zip(pos, order)):
             return
@@ -166,8 +166,8 @@ def build(L, order="window", expect_deadlock=False):
                             layer=f"pass{q} PE({i},{j})")
                 img0 = m_.windows[0][0]
                 for m in range(M):                                  # the column chain
-                    for e in range(F):
-                        psum[j][m][e] = wrap(psum[j][m][e] + m_.ref[m][e])
+                    for f in range(F):
+                        psum[j][m][f] = wrap(psum[j][m][f] + m_.ref[m][f])
                 if h not in rows_pkts:
                     segment_list = row_segments(xr, 1)
                     segment_list += [[0] * C0] * max(0, F - 1 + n_segment - len(segment_list))
@@ -179,15 +179,15 @@ def build(L, order="window", expect_deadlock=False):
         i_streams = [[] for _ in range(N_IACT_ROUTERS)]
         i_order = [[] for _ in range(N_IACT_ROUTERS)]
         if isinstance(order, dict):
-            sends = [(e, h) for r in sorted(order) for h, e in order[r]]
+            sends = [(f, h) for r in sorted(order) for h, f in order[r]]
         elif order == "row":
-            sends = [(e, h) for h in sorted(rows_pkts) for e in range(F)]
+            sends = [(f, h) for h in sorted(rows_pkts) for f in range(F)]
         else:
-            sends = [(e, h) for e in range(F) for h in sorted(rows_pkts)]
-        for e, h in sends:
+            sends = [(f, h) for f in range(F) for h in sorted(rows_pkts)]
+        for f, h in sends:
             pes = [pe_index(i, h - i) for i in range(R) if 0 <= h - i < COLS]
-            i_streams[h % N_IACT_ROUTERS] += frame(sum(1 << p for p in pes), rows_pkts[h][e])
-            i_order[h % N_IACT_ROUTERS].append((pes, e, len(rows_pkts[h][e])))
+            i_streams[h % N_IACT_ROUTERS] += frame(sum(1 << p for p in pes), rows_pkts[h][f])
+            i_order[h % N_IACT_ROUTERS].append((pes, f, len(rows_pkts[h][f])))
         try:
             check_deadlock(i_order, R, F)
             assert not expect_deadlock, "expected a deadlock"
@@ -199,7 +199,7 @@ def build(L, order="window", expect_deadlock=False):
         got = deliver(i_streams, listen, ROWS * COLS)
         for i in range(ROWS):
             for j in range(COLS):
-                want = [b for e in range(F) for b in rows_pkts[i + j][e]] if i < R else []
+                want = [b for f in range(F) for b in rows_pkts[i + j][f]] if i < R else []
                 assert got[pe_index(i, j)] == want, (q, i, j)
         for i in range(ROWS):
             assert deliver([w_streams[i]], [0] * COLS, COLS) == [w_beats.get(i, [])] * COLS
@@ -216,8 +216,8 @@ def build(L, order="window", expect_deadlock=False):
     out = []
     for j in range(COLS):
         col = []
-        for e in range(F):
-            v = [ref[m][j][e] for m in range(M)] + [0] * (M % 2)
+        for f in range(F):
+            v = [ref[m][j][f] for m in range(M)] + [0] * (M % 2)
             col += [(v[2 * k] & PSUM_LANE) | ((v[2 * k + 1] & PSUM_LANE) << 20) for k in range(len(v) // 2)]
         out.append(col)
     bias = [bias_entries(L["bias"], M, F) if L["bias"] else [] for _ in range(COLS)]

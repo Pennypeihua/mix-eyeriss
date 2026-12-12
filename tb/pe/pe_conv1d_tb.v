@@ -270,7 +270,7 @@ module pe_conv1d_tb;
                 end
                 cfg_c0u = c_c0u; cfg_c0s = c_c0s; cfg_n_segment = c_n_segment;
 
-                for (int e = 0; e < c_F; e = e + 1) begin
+                for (int f = 0; f < c_F; f = f + 1) begin
                     r = $fscanf(fd, " %c %h %h %h %h %h %h %h", tag, w_isp, w_inc, w_i_n_entry,
                                 w_idcw, n_ia, n_id, n_ops);
                     read_window();

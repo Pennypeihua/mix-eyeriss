@@ -235,11 +235,11 @@ def iact_row_packets(segments, n_segment, dense):
     from csc_encode import csc_encode_columns, iact_spad_image
     n_win = len(segments) - n_segment + 1
     pkts = []
-    for e in range(n_win):
-        segment_list = segments[:n_segment] if e == 0 else [segments[e + n_segment - 1]]
+    for f in range(n_win):
+        segment_list = segments[:n_segment] if f == 0 else [segments[f + n_segment - 1]]
         starts, entries, n_entry = iact_spad_image(csc_encode_columns(segment_list, dense=dense))
         pkts.append(encode_packet("iact", starts if not dense else [0] * len(segment_list),
-                                  entries, n_entry, dense, reset=(e == 0)))
+                                  entries, n_entry, dense, reset=(f == 0)))
     return pkts
 
 
@@ -314,7 +314,7 @@ def write_sw_load_vectors(out_dir, seed=0, n_rows=150):
     path = Path(out_dir) / "pe_load_sw_vectors.hex"
     sw = IactSlidingWindow()
     n_pk = n_cases = 0
-    with path.open("w") as f:
+    with path.open("w") as fh:
         # directed first: 16-word sparse segments (sw_full), full 16-word windows
         directed = [(16, 1, False, 0.0)] * 4 + [(8, 2, False, 0.0)] * 2
         while n_cases < n_rows:
@@ -332,24 +332,24 @@ def write_sw_load_vectors(out_dir, seed=0, n_rows=150):
             try:
                 pkts = iact_row_packets(segment_list, n_segment, dense)
                 trial = IactSlidingWindow()
-                for e, pk in enumerate(pkts):
-                    if e:
+                for f, pk in enumerate(pkts):
+                    if f:
                         trial.drop(dense, c0u)
                     trial.load(pk, dense, n_segment)
                     assert trial.live_words(dense, c0u) <= 16
             except AssertionError:
                 continue
             ev = []
-            for e, pk in enumerate(pkts):
-                if e:
+            for f, pk in enumerate(pkts):
+                if f:
                     sw.drop(dense, c0u)
                     ev.append(["X"] + _sw_state_lines(sw, dense, c0u))
                 sw.load(pk, dense, n_segment)
                 ev.append([f"P {len(pk):x}"] + [f"{b:x}" for b in pk] + _sw_state_lines(sw, dense, c0u))
                 n_pk += 1
-            f.write(f"S {int(dense)} {c0u:x} {n_segment:x} {len(ev):x}\n")
+            fh.write(f"S {int(dense)} {c0u:x} {n_segment:x} {len(ev):x}\n")
             for lines in ev:
-                f.write("\n".join(lines) + "\n")
+                fh.write("\n".join(lines) + "\n")
             n_cases += 1
     return path, n_cases, n_pk
 

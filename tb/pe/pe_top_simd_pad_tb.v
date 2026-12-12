@@ -75,7 +75,7 @@ module pe_top_simd_pad_tb;
 
     // ---------------------------------------------------------------- vectors
     string  vec_file;
-    integer fd, r, k, e;
+    integer fd, r, k, f;
     logic [7:0] tag;
     integer n_rows, n_win, n_err, n_checked, n_ibeats_total, n_wbeats_total;
     integer c_c0, c_u, c_s, c_m0, c_F, c_signed, c_wsp, c_wdcw, c_c0u, c_c0s, c_n_segment, n_wb;

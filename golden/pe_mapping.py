@@ -116,9 +116,9 @@ def map_pe(x, W, m0: int, c0: int, s: int, u: int, iact_signed: bool,
         raise PEMappingError(f"iact window does not fit the iact SPads: {err}") from None
 
     ref = conv1d(x, W, u, layer=layer)
-    for e, (_, ops) in enumerate(windows):         # op stream must give the reference
+    for f, (_, ops) in enumerate(windows):         # op stream must give the reference
         got = [wrap(v) for v in psums_from_ops(ops, m0, iact_signed)]
-        assert got == [ref[m][e] for m in range(m0)], f"window {e}: op stream != conv1d"
+        assert got == [ref[m][f] for m in range(m0)], f"window {f}: op stream != conv1d"
     return PEMapping(m0, c0, s, u, iact_signed, x, W, windows, loads, ref,
                      n_pairs, [img["i_n_entry"] for img, _ in windows])
 

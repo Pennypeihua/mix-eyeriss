@@ -145,8 +145,8 @@ def pe_work(xr, Wr, M, C0, S, iact_dense, wght_dense, signed, label, U=1):
 def out_entries(vals_per_m, M, F):
     """Psum entries a column sends: per position e, {v[2k+1], v[2k]}."""
     col = []
-    for e in range(F):
-        v = [vals_per_m[m][e] for m in range(M)] + [0] * (M % 2)
+    for f in range(F):
+        v = [vals_per_m[m][f] for m in range(M)] + [0] * (M % 2)
         col += [(v[2 * k] & PSUM_LANE) | ((v[2 * k + 1] & PSUM_LANE) << 20) for k in range(len(v) // 2)]
     return col
 
@@ -224,9 +224,9 @@ def scen_8b(rng):
                                      M, C0, S, False, False, False, f"8b c{k} q{q} PE(0,{j})")
                 want[pe_index(0, j)] = [b for pk in pkts for b in pk]
                 w_pkts.append(w)
-                for e in range(F):
-                    i_streams[j % 3] += frame(1 << pe_index(0, j), pkts[e])
-                    orders[j % 3].append(([k * N_PE + pe_index(0, j)], e, len(pkts[e])))
+                for f in range(F):
+                    i_streams[j % 3] += frame(1 << pe_index(0, j), pkts[f])
+                    orders[j % 3].append(([k * N_PE + pe_index(0, j)], f, len(pkts[f])))
             # the order interleaves rows by window inside each router
             for r in range(3):
                 i_streams[r], orders[r] = _interleave(i_streams[r], orders[r])
@@ -244,8 +244,8 @@ def scen_8b(rng):
 def _interleave(stream, order):
     """Re-sort framed packets of one router by window (stable by row)."""
     pk, k = [], 0
-    for pes, e, n in order:
-        pk.append((e, len(pk), stream[k:k + 1 + n], (pes, e, n)))
+    for pes, f, n in order:
+        pk.append((f, len(pk), stream[k:k + 1 + n], (pes, f, n)))
         k += 1 + n
     pk.sort(key=lambda t: (t[0], t[1]))
     return [b for t in pk for b in t[2]], [t[3] for t in pk]
@@ -285,11 +285,11 @@ def scen_8d_chain(rng):
                 rows.setdefault(h, (pkts, []))[1].append(pe_index(i, j))
             w_streams.append(frame(0b1111, w))
         i_streams, orders = [[] for _ in range(3)], [[] for _ in range(3)]
-        for e in range(F):
+        for f in range(F):
             for h in sorted(rows):
                 pkts, pes = rows[h]
-                i_streams[h % 3] += frame(sum(1 << p for p in pes), pkts[e])
-                orders[h % 3].append(([k * N_PE + p for p in pes], e, len(pkts[e])))
+                i_streams[h % 3] += frame(sum(1 << p for p in pes), pkts[f])
+                orders[h % 3].append(([k * N_PE + p for p in pes], f, len(pkts[f])))
         check_local(i_streams, cl["listen"],
                     {p: [b for pk in rows[h][0] for b in pk] for h in rows for p in rows[h][1]})
         passes[0][k] = (w_streams, i_streams)
@@ -315,9 +315,9 @@ def scen_8c(rng, dims=DIMS, mode=BCAST, name="8c"):
     pkts, _, _ = pe_work(x, [[[1] * S] * C0] * M, M, C0, S, False, False, True, "8c iact")
     stream = []
     order = []
-    for e in range(F):
-        stream += frame((1 << N_PE) - 1, pkts[e])
-        order.append((list(range(2 * N_PE)), e, len(pkts[e])))
+    for f in range(F):
+        stream += frame((1 << N_PE) - 1, pkts[f])
+        order.append((list(range(2 * N_PE)), f, len(pkts[f])))
     clusters = []
     passes = [[None, None]]
     for k in range(2):
@@ -331,7 +331,7 @@ def scen_8c(rng, dims=DIMS, mode=BCAST, name="8c"):
             for i in range(PE_ROWS):
                 Wij = rand_weight(rng, (M, C0, S), 0.4)
                 _, w, ref = pe_work(x, Wij, M, C0, S, False, False, True, f"8c c{k} PE({i},{j})")
-                acc = [[wrap(acc[m][e] + ref[m][e]) for e in range(F)] for m in range(M)]
+                acc = [[wrap(acc[m][f] + ref[m][f]) for f in range(F)] for m in range(M)]
                 w_streams[i] += frame(1 << j, w)
             cl["bias"][j] = bias_entries(b, M, F)
             outs.append(out_entries(acc, M, F))
@@ -359,9 +359,9 @@ def scen_8e(rng, dims=DIMS, mode=BCAST, name="8e"):
     orders = [[], []]
     for i in range(R):
         mask = 0xF << (PE_COLS * i)
-        for e in range(F):
-            streams[i] += frame(mask, pk[i][e])
-            orders[i].append(([k * N_PE + pe_index(i, j) for k in range(2) for j in range(PE_COLS)], e, len(pk[i][e])))
+        for f in range(F):
+            streams[i] += frame(mask, pk[i][f])
+            orders[i].append(([k * N_PE + pe_index(i, j) for k in range(2) for j in range(PE_COLS)], f, len(pk[i][f])))
     clusters, passes = [], [[None, None]]
     for k in range(2):
         cl = new_cluster(M, R, C0, S, False, False, False, F)
@@ -424,11 +424,11 @@ def scen_dw(rng, dims=DIMS_H):
                 rows.setdefault(h, (pkts, []))[1].append(pe_index(i, j))
             w_streams.append(frame(0b1111, w) if k == 0 else [])
         i_streams, orders = [[] for _ in range(3)], [[] for _ in range(3)]
-        for e in range(F):
+        for f in range(F):
             for h in sorted(rows):
                 pkts, pes = rows[h]
-                i_streams[h % 3] += frame(sum(1 << p for p in pes), pkts[e])
-                orders[h % 3].append(([k * N_PE + p for p in pes], e, len(pkts[e])))
+                i_streams[h % 3] += frame(sum(1 << p for p in pes), pkts[f])
+                orders[h % 3].append(([k * N_PE + p for p in pes], f, len(pkts[f])))
         check_local(i_streams, cl["listen"],
                     {p: [bb for pk in rows[h][0] for bb in pk] for h in rows for p in rows[h][1]})
         cl["bias"] = [bias_entries(b, M, F)] * 4
@@ -564,11 +564,11 @@ def scen_9a(rng):
                      f"9a row {h}")[0]
         rows[h] = pk
     streams, orders = [[] for _ in range(3)], [[] for _ in range(3)]
-    for e in range(F):
+    for f in range(F):
         for h in range(H):
             pes = [pe_index(i, h - i) for i in range(R) if 0 <= h - i < PE_COLS]
-            streams[h % 3] += frame(sum(1 << p for p in pes), rows[h][e])
-            orders[h % 3].append(([k * N_PE + p for k in range(NC8) for p in pes], e, len(rows[h][e])))
+            streams[h % 3] += frame(sum(1 << p for p in pes), rows[h][f])
+            orders[h % 3].append(([k * N_PE + p for k in range(NC8) for p in pes], f, len(rows[h][f])))
     planes = [({k: BCAST for k in _clusters(DIMS_8)}, [(0, 0)], set(_clusters(DIMS_8)))] * 3
     clusters, passes = [], _empty_passes()
     listen = [((i + j) % 3) for i in range(PE_ROWS) for j in range(PE_COLS)]
@@ -648,11 +648,11 @@ def scen_chain11(rng):
                 w_streams += [[]] * (3 - used)
                 cl["listen"] = listen
                 i_streams, orders = [[] for _ in range(3)], [[] for _ in range(3)]
-                for e in range(F):
+                for f in range(F):
                     for h in sorted(rows_):
                         pkts, pes = rows_[h]
-                        i_streams[h % 3] += frame(sum(1 << p_ for p_ in pes), pkts[e])
-                        orders[h % 3].append(([k * N_PE + p_ for p_ in pes], e, len(pkts[e])))
+                        i_streams[h % 3] += frame(sum(1 << p_ for p_ in pes), pkts[f])
+                        orders[h % 3].append(([k * N_PE + p_ for p_ in pes], f, len(pkts[f])))
                 check_local(i_streams, listen,
                             {p_: [bb for pk in rows_[h][0] for bb in pk] for h in rows_ for p_ in rows_[h][1]})
                 passes[0][k] = (w_streams, i_streams)
@@ -703,11 +703,11 @@ def scen_9b(rng):
                 rows.setdefault(h, (pkts, []))[1].append(pe_index(i, j))
             w_streams.append(frame(0b1111, w) if k % 2 == 0 else [])
         i_streams, orders = [[] for _ in range(3)], [[] for _ in range(3)]
-        for e in range(F):
+        for f in range(F):
             for h in sorted(rows):
                 pkts, pes = rows[h]
-                i_streams[h % 3] += frame(sum(1 << p_ for p_ in pes), pkts[e])
-                orders[h % 3].append(([k * N_PE + p_ for p_ in pes], e, len(pkts[e])))
+                i_streams[h % 3] += frame(sum(1 << p_ for p_ in pes), pkts[f])
+                orders[h % 3].append(([k * N_PE + p_ for p_ in pes], f, len(pkts[f])))
         check_local(i_streams, cl["listen"],
                     {p_: [bb for pk in rows[h][0] for bb in pk] for h in rows for p_ in rows[h][1]})
         cl["bias"] = [bias_entries(b, M, F)] * 4

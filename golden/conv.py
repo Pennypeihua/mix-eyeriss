@@ -12,12 +12,12 @@
 #
 # conv1d : one PE's work in the RS dataflow -- one filter row against one
 #          ifmap row, C0 input channels, M0 output channels, stride U
-#            out[m][e] = sum_{c,s} W[m][c][s] * x[c][e*U + s]
+#            out[m][f] = sum_{c,s} W[m][c][s] * x[c][f*U + s]
 # conv2d : one layer (no padding), = sum over filter rows of conv1d; used by
 #          the cluster-level testbenches later
 # conv2d_dw : depth-wise CONV (§III, Fig. 9b; MobileNet DW layers): channel
 #          groups G = C with one input and one output channel each
-#            out[c][f][e] = sum_{r,s} W[c][r][s] * x[c][f*U + r][e*U + s]
+#            out[c][e][f] = sum_{r,s} W[c][r][s] * x[c][e*U + r][f*U + s]
 # fc     : fully-connected layer (§III, Fig. 9c) = CONV whose filter covers the
 #          whole input (R = H, S = W), output M × 1 × 1 -> M values
 #
@@ -66,7 +66,7 @@ def check_operands(x, W, iact_signed: bool):
 
 
 # 20b overflow record: one dict per wrapped accumulation
-#   {layer, term, m, f, e, c, r, s, before, product}; f, r = 0 for conv1d;
+#   {layer, term, m, e, f, c, r, s, before, product}; e, r = 0 for conv1d;
 #   term "bias" (the initial value) has c = r = s = -1
 OVERFLOW_LOG = []
 OVERFLOW_PRINT_MAX = 5                  # warnings printed per layer, the rest only logged
@@ -108,13 +108,13 @@ def conv1d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv1d", bias=None
     F = out_width(width, s, u)
     out = [[0] * F for _ in range(m0)]
     for m in range(m0):
-        for e in range(F):
-            acc = _start(bias, m, bits, layer, f=0, e=e)
+        for f in range(F):
+            acc = _start(bias, m, bits, layer, e=0, f=f)
             for c in range(c0):
                 for k in range(s):
-                    acc = _accumulate(acc, W[m][c][k] * x[c][e * u + k], bits, layer,
-                                      m=m, f=0, e=e, c=c, r=0, s=k)
-            out[m][e] = acc
+                    acc = _accumulate(acc, W[m][c][k] * x[c][f * u + k], bits, layer,
+                                      m=m, e=0, f=f, c=c, r=0, s=k)
+            out[m][f] = acc
     return out
 
 
@@ -126,15 +126,15 @@ def conv2d(x, W, u: int, bits: int = PSUM_BITS, layer: str = "conv2d", bias=None
     E, F = out_width(H, R, u), out_width(Wd, S, u)
     out = [[[0] * F for _ in range(E)] for _ in range(M)]
     for m in range(M):
-        for f in range(E):
-            for e in range(F):
-                acc = _start(bias, m, bits, layer, f=f, e=e)
+        for e in range(E):
+            for f in range(F):
+                acc = _start(bias, m, bits, layer, e=e, f=f)
                 for c in range(C):
                     for r in range(R):
                         for k in range(S):
-                            acc = _accumulate(acc, W[m][c][r][k] * x[c][f * u + r][e * u + k],
-                                              bits, layer, m=m, f=f, e=e, c=c, r=r, s=k)
-                out[m][f][e] = acc
+                            acc = _accumulate(acc, W[m][c][r][k] * x[c][e * u + r][f * u + k],
+                                              bits, layer, m=m, e=e, f=f, c=c, r=r, s=k)
+                out[m][e][f] = acc
     return out
 
 
@@ -197,13 +197,13 @@ if __name__ == "__main__":
         ref = conv2d(x, W, u, bits=64)
         E, F = out_width(H, R, u), out_width(Wd, S, u)
         for m in range(M):
-            for f in range(E):
+            for e in range(E):
                 row_sum = [0] * F
                 for r in range(R):
-                    part = conv1d([x[c][f * u + r] for c in range(C)],
+                    part = conv1d([x[c][e * u + r] for c in range(C)],
                                   [[W[m][c][r] for c in range(C)]], u, bits=64)[0]
                     row_sum = [a + b for a, b in zip(row_sum, part)]
-                assert row_sum == ref[m][f], (m, f)
+                assert row_sum == ref[m][e], (m, e)
         n += 1
     print(f"conv2d == sum of conv1d rows: PASS ({n}/{n})")
 
@@ -258,6 +258,6 @@ if __name__ == "__main__":
     OVERFLOW_LOG.clear()
     conv1d([[127, 127]], [[[127, 127]]], 1, bias=[(1 << 19) - 20000], layer="Lc")
     o = OVERFLOW_LOG[0]
-    assert (o["term"], o["layer"], o["m"], o["e"], o["s"]) == ("mac", "Lc", 0, 0, 1)
+    assert (o["term"], o["layer"], o["m"], o["f"], o["s"]) == ("mac", "Lc", 0, 0, 1)
     OVERFLOW_LOG.clear()
     print("bias overflow recorded: PASS (2/2)")

@@ -99,7 +99,7 @@ class ConvReference(unittest.TestCase):
         self.assertEqual(wrap(1 << 19), -(1 << 19))
         # 255 * 127 = 32385 per MAC: 16 fit 2^19 - 1 = 524287, the 17th does not
         first = OVERFLOW_LOG[0]
-        self.assertEqual((first["layer"], first["m"], first["e"], first["c"], first["s"]),
+        self.assertEqual((first["layer"], first["m"], first["f"], first["c"], first["s"]),
                          ("CONV1", 0, 0, 0, 16))
         self.assertIn("WARNING 20b overflow: layer CONV1", err.getvalue())
         OVERFLOW_LOG.clear()
@@ -108,8 +108,8 @@ class ConvReference(unittest.TestCase):
         OVERFLOW_LOG.clear()
         with contextlib.redirect_stderr(io.StringIO()):
             conv2d([[[255] * 6 for _ in range(6)]], [[[[127] * 6 for _ in range(6)]]], 1, layer="L3")
-        self.assertEqual({k: OVERFLOW_LOG[0][k] for k in ("layer", "f", "e", "r", "s")},
-                         dict(layer="L3", f=0, e=0, r=2, s=4))       # MAC number 2*6 + 4 + 1 = 17
+        self.assertEqual({k: OVERFLOW_LOG[0][k] for k in ("layer", "e", "f", "r", "s")},
+                         dict(layer="L3", e=0, f=0, r=2, s=4))       # MAC number 2*6 + 4 + 1 = 17
         OVERFLOW_LOG.clear()
 
     def test_bias_initial_psum(self):
@@ -122,10 +122,10 @@ class ConvReference(unittest.TestCase):
         OVERFLOW_LOG.clear()
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            # bias 2^19 - 100 fits; + 127*127 at e = 1 does not
+            # bias 2^19 - 100 fits; + 127*127 at f = 1 does not
             conv1d([[0, 127]], [[[127]]], 1, layer="FC6", bias=[(1 << 19) - 100])
         o = OVERFLOW_LOG[0]
-        self.assertEqual((o["layer"], o["term"], o["m"], o["e"], o["s"]), ("FC6", "mac", 0, 1, 0))
+        self.assertEqual((o["layer"], o["term"], o["m"], o["f"], o["s"]), ("FC6", "mac", 0, 1, 0))
         self.assertIn("layer FC6 mac", err.getvalue())
         OVERFLOW_LOG.clear()
         with contextlib.redirect_stderr(io.StringIO()):

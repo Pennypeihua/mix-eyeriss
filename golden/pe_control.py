@@ -95,12 +95,12 @@ def psums_dense(segments, W, c0u, c0s):
 #   x: C0 × width iacts, W: M0 × C0 × S weights, stride U
 #   iact segment j = positions j*U .. j*U+U-1, all channels, r = u*C0 + c
 #   weight column p = s*C0 + c
-#   window e = segments e .. e + n_segment - 1, n_segment = ceil(S / U); it produces
-#   output column e (M0 psums).
+#   window f = segments f .. f + n_segment - 1, n_segment = ceil(S / U); it produces
+#   output column f (M0 psums).
 # Window sliding in the RTL (2026-10-14, paper §IV-A): one segment replaced
 # per slide -- the iact SPads are a sliding-window buffer (golden/pe_load.py IactSlidingWindow); window 0
 # loads its ceil(S/U) segments (reset), every later window loads one segment
-# (loads[e]); weights are loaded once per row. The per-window SPad images
+# (loads[f]); weights are loaded once per row. The per-window SPad images
 # below are what a full reload would write (still used by the stage 1-5 unit
 # testbenches); write_pe_top_vectors sends the sliding packets.
 # -----------------------------------------------------------------------------
@@ -127,9 +127,9 @@ def pe_conv1d(x, W, u, iact_dense=False, wght_dense=False):
     segment_list += [[0] * (c0 * u)] * max(0, F - 1 + n_segment - len(segment_list))
     Wm = weight_matrix(W)
     windows, loads = [], []
-    for e in range(F):
-        loads.append(list(range(n_segment)) if e == 0 else [e + n_segment - 1])
-        windows.append(pe_window_ops(segment_list[e:e + n_segment], Wm, c0 * u, c0 * s, iact_dense, wght_dense))
+    for f in range(F):
+        loads.append(list(range(n_segment)) if f == 0 else [f + n_segment - 1])
+        windows.append(pe_window_ops(segment_list[f:f + n_segment], Wm, c0 * u, c0 * s, iact_dense, wght_dense))
     return windows, loads
 
 
@@ -178,26 +178,26 @@ def write_conv1d_vectors(out_dir, seed=0, cases=None, name="pe_conv1d"):
         cases = gen_conv1d_cases(random.Random(seed))
     path = Path(out_dir) / f"{name}_vectors.hex"
     n_win = n_ops = 0
-    with path.open("w") as f:
+    with path.open("w") as fh:
         for c in cases:
             img0 = c["windows"][0][0]
             m0, c0, s = len(c["W"]), len(c["x"]), len(c["W"][0][0])
-            f.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
+            fh.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
                     + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_n_segment", "w_n_entry", "w_dcw",
                                                        "c0u", "c0s", "n_segment"))
                     + f" {len(img0['w_addr']):x} {len(img0['w_data']):x}\n")
             for v in img0["w_addr"] + img0["w_data"]:
-                f.write(f"{v:x}\n")
-            for e, (img, ops) in enumerate(c["windows"]):
+                fh.write(f"{v:x}\n")
+            for f, (img, ops) in enumerate(c["windows"]):
                 assert img["w_data"] == img0["w_data"] and img["w_addr"] == img0["w_addr"]
-                f.write(f"W {img['i_sparse']:x} {img['i_n_segment']:x} {img['i_n_entry']:x} {img['i_dcw']:x} "
+                fh.write(f"W {img['i_sparse']:x} {img['i_n_segment']:x} {img['i_n_entry']:x} {img['i_dcw']:x} "
                         f"{len(img['i_addr']):x} {len(img['i_data']):x} {len(ops):x}\n")
                 for v in img["i_addr"] + img["i_data"]:
-                    f.write(f"{v:x}\n")
+                    fh.write(f"{v:x}\n")
                 for x, lanes in ops:
-                    f.write(f"{x & 0xFF:x} " + " ".join(
+                    fh.write(f"{x & 0xFF:x} " + " ".join(
                         f"{row:x} {w & 0xFF:x} {int(g)}" for row, w, g in lanes) + "\n")
-                f.write("P " + " ".join(f"{c['ref'][m][e] & 0xFFFFF:x}" for m in range(m0)) + "\n")
+                fh.write("P " + " ".join(f"{c['ref'][m][f] & 0xFFFFF:x}" for m in range(m0)) + "\n")
                 n_ops += len(ops)
             n_win += len(c["windows"])
     return path, len(cases), n_win, n_ops
@@ -226,17 +226,17 @@ def write_pe_top_vectors(out_dir, seed=0, cases=None, name="pe_top_conv1d"):
     path = Path(out_dir) / f"{name}_vectors.hex"
     m20 = (1 << 20) - 1
     n_win = 0
-    with path.open("w") as f:
+    with path.open("w") as fh:
         for c in cases:
             img0 = c["windows"][0][0]
             m0, c0, s = len(c["W"]), len(c["x"]), len(c["W"][0][0])
             w_beats = encode_packet("weight", img0["w_addr"] or [0] * img0["w_n_segment"],
                                     img0["w_data"], img0["w_n_entry"], not img0["w_sparse"], m0=img0["m0"])
-            f.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
+            fh.write(f"R {c0:x} {c['u']:x} {s:x} {m0:x} {len(c['windows']):x} {int(c['signed'])} "
                     + " ".join(f"{img0[k]:x}" for k in ("w_sparse", "w_dcw", "c0u", "c0s", "n_segment"))
                     + f" {len(w_beats):x}\n")
             for v in w_beats:
-                f.write(f"{v:x}\n")
+                fh.write(f"{v:x}\n")
             # sliding iact packets; check the buffer holds exactly each window's segments
             n_segment, c0u = img0["n_segment"], img0["c0u"]
             dense = not img0["i_sparse"]
@@ -244,26 +244,26 @@ def write_pe_top_vectors(out_dir, seed=0, cases=None, name="pe_top_conv1d"):
             segment_list += [[0] * c0u] * max(0, len(c["windows"]) - 1 + n_segment - len(segment_list))
             pkts = iact_row_packets(segment_list[:len(c["windows"]) - 1 + n_segment], n_segment, dense)
             sw = IactSlidingWindow()
-            for e, pk in enumerate(pkts):
-                if e:
+            for f, pk in enumerate(pkts):
+                if f:
                     sw.drop(dense, c0u)
                 sw.load(pk, dense, n_segment)
                 for kk in range(n_segment):
-                    exp = csc_encode_columns([segment_list[e + kk]], dense=dense)
+                    exp = csc_encode_columns([segment_list[f + kk]], dense=dense)
                     assert sw.segment_words(kk, dense, c0u) == \
                         [((cn & 0xF) << 8) | (d & 0xFF) for d, cn in zip(exp.data, exp.count)]
-            for e, (img, _ops) in enumerate(c["windows"]):
-                i_beats = pkts[e]
-                f.write(f"W {img['i_sparse']:x} {img['i_dcw']:x} {len(i_beats):x}\n")
+            for f, (img, _ops) in enumerate(c["windows"]):
+                i_beats = pkts[f]
+                fh.write(f"W {img['i_sparse']:x} {img['i_dcw']:x} {len(i_beats):x}\n")
                 for v in i_beats:
-                    f.write(f"{v:x}\n")
-                local = [c["ref"][m][e] for m in range(m0)] + [0] * (32 - m0)
+                    fh.write(f"{v:x}\n")
+                local = [c["ref"][m][f] for m in range(m0)] + [0] * (32 - m0)
                 psum_in = [(wrap(rng_in.getrandbits(20)), wrap(rng_in.getrandbits(20)))
                            for _ in range((m0 + 1) // 2)]
                 for a, b in psum_in:
-                    f.write(f"I {a & m20:x} {b & m20:x}\n")
+                    fh.write(f"I {a & m20:x} {b & m20:x}\n")
                 for a, b, last in psum_output(local, m0, psum_in):
-                    f.write(f"O {a & m20:x} {b & m20:x} {int(last)}\n")
+                    fh.write(f"O {a & m20:x} {b & m20:x} {int(last)}\n")
             n_win += len(c["windows"])
     return path, len(cases), n_win
 
@@ -425,19 +425,19 @@ def gen_sw_cases(rng, n_rows=60):
             continue
         sw = IactSlidingWindow()
         row_cases = []
-        for e, pk in enumerate(pkts):
-            if e:
+        for f, pk in enumerate(pkts):
+            if f:
                 sw.drop(idn, c0u)
             sw.load(pk, idn, n_segment)
             if sw.live_words(idn, c0u) > 16:
                 row_cases = []
                 break
             try:
-                img, ops = pe_window_ops(segment_list[e:e + n_segment], W, c0u, c0s, idn, False)
+                img, ops = pe_window_ops(segment_list[f:f + n_segment], W, c0u, c0s, idn, False)
             except AssertionError:
                 row_cases = []
                 break
-            assert psums_from_ops(ops, m0) == psums_dense(segment_list[e:e + n_segment], W, c0u, c0s)
+            assert psums_from_ops(ops, m0) == psums_dense(segment_list[f:f + n_segment], W, c0u, c0s)
             img = dict(img, i_addr=list(sw.addr), i_data=list(sw.data))
             sw_st = dict(head=sw.head, newest=sw.newest, tail=sw.tail, dense_base=sw.dense_base,
                            full=sum(1 << i for i, f in enumerate(sw.full) if f))
@@ -516,9 +516,9 @@ if __name__ == "__main__":
         except AssertionError:          # window does not fit the SPads
             rejected += 1
             continue
-        for e, (_, ops) in enumerate(windows):
+        for f, (_, ops) in enumerate(windows):
             got = [wrap(v) for v in psums_from_ops(ops, m0, signed)]
-            assert got == [ref[m][e] for m in range(m0)], (e, got)
+            assert got == [ref[m][f] for m in range(m0)], (f, got)
         assert sum(len(l) for l in loads) == len(windows) - 1 + math.ceil(s / u)
         n += 1
     print(f"PE 1D conv (windowed) == conv1d: PASS ({n}/{n}, {rejected} rejected as not fitting)")
