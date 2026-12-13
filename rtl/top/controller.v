@@ -17,10 +17,12 @@
 // Simulation only: sim_cmd_error flags scan_en while a layer runs, and a start
 // while cmd_sh still holds X (never fully shifted in).
 //
-//   bit 0..46   layer (G_W = 47):
+//   bit 0..51   layer (G_W = 52):
 //     [0] iact_sparse  [1] wght_sparse  [6:2] c0u  [11:7] c0s  [15:12] n_segment
-//     [21:16] m0  [23:22] mode  [24] iact_signed  [28:25] P  [36:29] T
-//     [45:37] W  [46] bias_en
+//     [21:16] m0  [23:22] mode  [24] iact_signed  [33:25] P  [41:34] T
+//     [50:42] W  [51] bias_en
+//     (2026-12-14, B53: P widened from 4b to 9b, so P <= 511 passes per tile;
+//     FC7 / FC8 need ceil(4096 / 15) = 274. Before: P [28:25], G_W = 47)
 //     (2026-12-02, no separate fields: dense iacts take c0u entries per
 //     segment, dense weights ceil(m0 / 2) entries per column)
 //   cluster k at G_W + k*C_W (C_W = 37):
@@ -56,10 +58,10 @@
 module controller #(
     parameter NC     = 1,
     parameter CFG_W  = 36,
-    parameter PASS_W = 4,
-    parameter T_W    = 8,
-    parameter W_W    = 9,
-    parameter G_W    = 47,
+    parameter PASS_W = 9,                            // P field: passes per tile (B53, was 4)
+    parameter T_W    = 8,                            // T field: tiles along M (B46)
+    parameter W_W    = 9,                            // W field: output entries per psum bank
+    parameter G_W    = 26 + PASS_W + T_W + W_W,      // layer fields: 52b with the widths above
     parameter C_W    = 37,
     parameter CMD_W  = G_W + NC * C_W
 ) (
@@ -90,7 +92,7 @@ module controller #(
     output wire [NC*4-1:0]          cfg_psum_wr_start,
     output wire [NC*4*CFG_W-1:0]    cfg_psum_rd,
     output wire [NC*4-1:0]          cfg_psum_rd_start,
-    output wire [NC*4*PASS_W-1:0]   cfg_psum_passes,
+    output wire [NC*4*PASS_W-1:0]   cfg_psum_passes,  // P per psum bank (pass counter, B27)
     output wire [NC*4-1:0]          cfg_psum_bias_en,
     output wire [NC*6-1:0]          cfg_iact_mode,
     output wire [NC*3-1:0]          cfg_weight_mode,
@@ -117,6 +119,9 @@ module controller #(
         else if (start && (state == S_IDLE || state == S_DONE)) cmd <= cmd_sh;
     end
 
+    // Layer fields: fixed bits 0..24, then P, T, W, bias_en, each placed after
+    // the previous one so a width change moves the later fields with it.
+    localparam P_LSB = 25, T_LSB = P_LSB + PASS_W, W_LSB = T_LSB + T_W, B_LSB = W_LSB + W_W;
     wire              g_isp  = cmd[0];
     wire              g_wsp  = cmd[1];
     wire [4:0]        g_c0u  = cmd[6:2];
@@ -125,10 +130,10 @@ module controller #(
     wire [5:0]        g_m0   = cmd[21:16];
     wire [1:0]        g_mode = cmd[23:22];
     wire              g_sgn  = cmd[24];
-    wire [PASS_W-1:0] g_P    = cmd[25 +: PASS_W];
-    wire [T_W-1:0]    g_T    = cmd[29 +: T_W];
-    wire [W_W-1:0]    g_W    = cmd[37 +: W_W];
-    wire              g_bias = cmd[46];
+    wire [PASS_W-1:0] g_P    = cmd[P_LSB +: PASS_W];   // passes per tile
+    wire [T_W-1:0]    g_T    = cmd[T_LSB +: T_W];      // tiles per layer
+    wire [W_W-1:0]    g_W    = cmd[W_LSB +: W_W];      // output entries per psum bank
+    wire              g_bias = cmd[B_LSB];             // bias run takes off-chip bias
 
     localparam R_ALONE = 2'd0, R_START = 2'd1, R_MID = 2'd2, R_END = 2'd3;
 

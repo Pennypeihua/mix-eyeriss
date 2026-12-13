@@ -52,7 +52,7 @@ module glb_bank #(
     parameter STRIDE_W     = 9,
     parameter REPEAT_W     = 8,
     parameter RAM_STYLE    = "block",
-    parameter PASS_W       = 4,          // provisional, like the agen widths (B24)
+    parameter PASS_W       = 9,          // P <= 511 (B53, was 4b); provisional like the agen widths (B24)
     parameter LEN_HDR      = 0,          // iact: length beat in front of every write run
     parameter CFG_W        = ADDR_W + LEN_W + STRIDE_W + REPEAT_W
 ) (
@@ -60,7 +60,7 @@ module glb_bank #(
     input  wire             rst_n,
 
     input  wire             cfg_bypass,
-    input  wire [PASS_W-1:0] cfg_passes,     // psum: passes per tile, 0 = counter off
+    input  wire [PASS_W-1:0] cfg_passes,     // psum: passes per tile P (1..511), 0 = counter off
     input  wire             cfg_bias_en,     // psum: bias run takes bi_*, else writes 0
     input  wire [CFG_W-1:0] cfg_wr,          // {repeat, stride, len, base}
     input  wire             cfg_wr_start,

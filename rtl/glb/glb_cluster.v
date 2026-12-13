@@ -30,7 +30,7 @@ module glb_cluster #(
     parameter STRIDE_W  = 9,
     parameter REPEAT_W  = 8,
     parameter RAM_STYLE = "block",
-    parameter PASS_W    = 4,
+    parameter PASS_W    = 9,          // psum pass counter width, P <= 511 (B53)
     parameter LEN_HDR   = 0,          // iact banks: length beat in front of every write run (B44)
     parameter WGT_REQ   = 0,          // weight wires gated by weight_req (B45)
     parameter CFG_W     = ADDR_W + LEN_W + STRIDE_W + REPEAT_W
@@ -70,7 +70,7 @@ module glb_cluster #(
     output wire [3:0]         oc_psum_enable,
     input  wire [3:0]         oc_psum_ready,
     output wire [159:0]       oc_psum_data,
-    input  wire [4*PASS_W-1:0] cfg_psum_passes,
+    input  wire [4*PASS_W-1:0] cfg_psum_passes,     // P per psum bank, PASS_W bits each
     input  wire [3:0]         cfg_psum_bias_en,
     input  wire [3:0]         oc_psum_in_enable,     // bias, off-chip -> psum bank
     output wire [3:0]         oc_psum_in_ready,

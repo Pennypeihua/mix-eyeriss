@@ -6,7 +6,7 @@ module top_board_rom (
     input  wire [2:0]          lay,
     output wire [2:0]          n_layers_m1,
     output wire                rs,
-    output wire [83:0]         cmd,
+    output wire [88:0]         cmd,
     output wire [99:0]         in_end,
     output wire [17:0]          ck_end,
     output wire [39:0]          out_end,
@@ -19,24 +19,24 @@ module top_board_rom (
 );
     assign n_layers_m1 = 3'd4;
     reg        t_rs  [0:4];
-    reg [83:0] t_cmd [0:4];
+    reg [88:0] t_cmd [0:4];
     reg [99:0] t_in  [0:4];
     reg [17:0] t_ck  [0:4];
     reg [39:0] t_out [0:4];
     initial begin
-        t_rs[0] = 1'b1; t_cmd[0] = 84'h300492492420024883308;
+        t_rs[0] = 1'b1; t_cmd[0] = 89'h6009249248400404883308;
         t_in[0] = 100'h4010040100a0280a0360d836;
         t_ck[0] = 18'h2082; t_out[0] = 40'h401004010;
-        t_rs[1] = 1'b1; t_cmd[1] = 84'h30049249242002588330b;
+        t_rs[1] = 1'b1; t_cmd[1] = 89'h600924924840040588330b;
         t_in[1] = 100'h8020080201344c128731e475;
         t_ck[1] = 18'h4104; t_out[1] = 40'h802008020;
-        t_rs[2] = 1'b1; t_cmd[2] = 84'h20000249242002588330b;
+        t_rs[2] = 1'b1; t_cmd[2] = 89'h400004924840040588330b;
         t_in[2] = 100'hc0300c0301346f1cc952fcba;
         t_ck[2] = 18'h6186; t_out[2] = 40'hc0300c030;
-        t_rs[3] = 1'b1; t_cmd[3] = 84'h30049249242004588330b;
+        t_rs[3] = 1'b1; t_cmd[3] = 89'h600924924840080588330b;
         t_in[3] = 100'h1405014050248b32d91f51d44;
         t_ck[3] = 18'ha28a; t_out[3] = 40'h1405014050;
-        t_rs[4] = 1'b1; t_cmd[4] = 84'h200002492420064883308;
+        t_rs[4] = 1'b1; t_cmd[4] = 89'h4000049248400c04883308;
         t_in[4] = 100'h20080200802492b4b9737a5e6;
         t_ck[4] = 18'h10410; t_out[4] = 40'h2008020080;
     end

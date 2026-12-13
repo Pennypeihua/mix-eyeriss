@@ -48,7 +48,7 @@ WEIGHT_WIDTH = 24
 N_IACT, N_PSUM, N_WEIGHT = 3, 4, 3
 ADDR_W, LEN_W, STRIDE_W, REPEAT_W = 9, 10, 9, 8     # default field widths, provisional (U9)
 PSUMS_PER_ENTRY = 2                                   # 40b psum entry = two 20b psums
-PASS_W = 4                                           # passes per tile field, provisional
+PASS_W = 9                                           # passes per tile field, provisional (B53: 4b -> 9b)
 PSUM_LANE_W = 20
 
 

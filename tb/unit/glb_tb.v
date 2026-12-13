@@ -54,6 +54,7 @@
 module glb_tb;
 
     localparam N = `N_CH, W = 40, CFG_W = 36, MAX_BEATS = 2048, TIMEOUT = 200000;
+    localparam PASS_W = 9;                  // P field width (B53)
 
     logic clk = 1'b0, rst_n = 1'b0;
     always #5 clk = ~clk;
@@ -69,7 +70,7 @@ module glb_tb;
     wire  [N-1:0] collision, mem_re, mem_we, stale;
 
     // pass counter config and the bias stream (psum banks only)
-    logic [3:0]   passes [0:N-1];
+    logic [PASS_W-1:0] passes [0:N-1];
     logic [N-1:0] bias_en = '0, bi_enable = '0;
     wire  [N-1:0] bi_ready;
     logic [W-1:0] bi_data [0:N-1];
@@ -80,7 +81,7 @@ module glb_tb;
     wire [3*CFG_W-1:0] iw, ir;
     wire [4*CFG_W-1:0] pw, pr;
     wire [159:0] psum_bias;
-    wire [15:0]  psum_passes;
+    wire [4*PASS_W-1:0] psum_passes;
 
     glb_cluster #(.RAM_STYLE(`STYLE)) dut (
         .clk(clk), .rst_n(rst_n),
@@ -139,7 +140,7 @@ module glb_tb;
                                     dut.g_psum[g].u_bank.u_mem.raddr == dut.g_psum[g].u_bank.u_mem.waddr;
             assign stale[g+3] = dut.g_psum[g].u_bank.sim_stale;
             assign psum_bias[g*40 +: 40] = bi_data[g+3];
-            assign psum_passes[g*4 +: 4] = passes[g+3];
+            assign psum_passes[g*PASS_W +: PASS_W] = passes[g+3];
         end
     endgenerate
 `else
@@ -200,7 +201,7 @@ module glb_tb;
         r = $fscanf(fd, " %h %h %h %h %h %h %h %h %h %h %h %h %h %h", c, by, wb, wl, ws, wr, rb, rl, rs, rr,
                     go_w, go_r, p, xc);
         r = $fscanf(fd, " %h %h %h %h", np, be, xs, ip);
-        passes[c] = np[3:0];
+        passes[c] = np[PASS_W-1:0];
         bias_en[c] = be[0];
         expect_stale[c] = xs;
         ipct[c] = ip;

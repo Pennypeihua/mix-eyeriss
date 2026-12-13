@@ -30,7 +30,7 @@ module mesh_top #(
     parameter COLS      = 1,
     parameter RAM_STYLE = "block",
     parameter CFG_W     = 36,
-    parameter PASS_W    = 4,
+    parameter PASS_W    = 9,            // psum pass counter width, P <= 511 (B53)
     parameter LEN_HDR   = 0,
     parameter WGT_REQ   = 0,
     parameter NC        = ROWS * COLS
@@ -51,7 +51,7 @@ module mesh_top #(
     input  wire [NC*4-1:0]          cfg_psum_wr_start,
     input  wire [NC*4*CFG_W-1:0]    cfg_psum_rd,
     input  wire [NC*4-1:0]          cfg_psum_rd_start,
-    input  wire [NC*4*PASS_W-1:0]   cfg_psum_passes,
+    input  wire [NC*4*PASS_W-1:0]   cfg_psum_passes,  // P per psum bank, PASS_W bits each
     input  wire [NC*4-1:0]          cfg_psum_bias_en,
     output wire [NC*4-1:0]          psum_wr_busy,
     output wire [NC*4-1:0]          psum_rd_busy,

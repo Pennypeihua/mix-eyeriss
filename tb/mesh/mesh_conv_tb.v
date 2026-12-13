@@ -31,6 +31,7 @@
 module mesh_conv_tb;
 
     localparam NC = `ROWS * `COLS, CFG_W = 36, MAX = 512;
+    localparam PASS_W = 9;                  // P field width (B53)
     localparam NI = 10;                     // per cluster: 0-2 iact, 3-5 weight, 6-9 bias
 
     logic clk = 1'b0, rst_n = 1'b0;
@@ -40,7 +41,7 @@ module mesh_conv_tb;
     logic [NC*4*CFG_W-1:0] cfg_psum_wr = '0, cfg_psum_rd = '0;
     logic [NC*3-1:0]  iact_wr_start = '0, iact_rd_start = '0;
     logic [NC*4-1:0]  psum_wr_start = '0, psum_rd_start = '0, bias_en = '0;
-    logic [NC*16-1:0] passes = '0;
+    logic [NC*4*PASS_W-1:0] passes = '0;
     wire  [NC*3-1:0]  iact_wr_busy, iact_rd_busy;
     wire  [NC*4-1:0]  psum_wr_busy, psum_rd_busy;
 
@@ -328,7 +329,7 @@ module mesh_conv_tb;
         r = $fscanf(fd, " %h %h", ncl, P);
         if (ncl != NC) fail("cluster count of the vectors does not match the mesh");
         for (k = 0; k < NC; k = k + 1) read_cluster(k);
-        for (k = 0; k < NC; k = k + 1) for (s = 0; s < 4; s = s + 1) passes[(k*4 + s)*4 +: 4] = P[3:0];
+        for (k = 0; k < NC; k = k + 1) for (s = 0; s < 4; s = s + 1) passes[(k*4 + s)*PASS_W +: PASS_W] = P[PASS_W-1:0];
         @(negedge clk);  rst_n = 1'b0;
         repeat (2) @(negedge clk);
         rst_n = 1'b1;

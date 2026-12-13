@@ -22,7 +22,7 @@ module eyeriss_top #(
     parameter COLS      = 1,
     parameter RAM_STYLE = "block",
     parameter NC        = ROWS * COLS,
-    parameter CMD_W     = 47 + NC * 37
+    parameter CMD_W     = 52 + NC * 37          // scan length: layer 52b (P 9b, B53) + 37b per cluster
 ) (
     input  wire                 clk,
     input  wire                 rst_n,
@@ -48,7 +48,8 @@ module eyeriss_top #(
     output wire [NC*160-1:0]    oc_psum_data
 );
 
-    localparam CFG_W = 36, PASS_W = 4;
+    // agen config width; P field width of the command and the pass counters (B53)
+    localparam CFG_W = 36, PASS_W = 9;
 
     wire [NC*3*CFG_W-1:0] iw, ir;
     wire [NC*4*CFG_W-1:0] pw, pr;

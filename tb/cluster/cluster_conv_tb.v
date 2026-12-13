@@ -25,6 +25,7 @@
 module cluster_conv_tb;
 
     localparam CFG_W = 36, MAX = 512, TIMEOUT = 20000;   // a whole layer takes ~500 cycles
+    localparam PASS_W = 9;                               // P field width (B53)
 
     logic clk = 1'b0, rst_n = 1'b0;
     always #5 clk = ~clk;
@@ -34,7 +35,7 @@ module cluster_conv_tb;
     logic [4*CFG_W-1:0] cfg_psum_wr = '0, cfg_psum_rd = '0;
     logic [2:0]  iact_wr_start = '0, iact_rd_start = '0;
     logic [3:0]  psum_wr_start = '0, psum_rd_start = '0, bias_en = '0;
-    logic [15:0] passes = '0;
+    logic [4*PASS_W-1:0] passes = '0;
     wire  [2:0]  iact_wr_busy, iact_rd_busy;
     wire  [3:0]  psum_wr_busy, psum_rd_busy;
 
@@ -278,7 +279,7 @@ module cluster_conv_tb;
             pe_n_segment[p*4 +: 4] = n_segment[3:0];  pe_m0[p*6 +: 6] = M[5:0];  pe_mode[p*2 +: 2] = `MODE_INT8;
         end
         for (s = 0; s < 4; s = s + 1) begin
-            passes[s*4 +: 4] = P[3:0];
+            passes[s*PASS_W +: PASS_W] = P[PASS_W-1:0];
             bias_en[s] = be[0];
             cfg_psum_wr[s*CFG_W +: CFG_W] = agen(0, entries);
             cfg_psum_rd[s*CFG_W +: CFG_W] = agen(0, entries);

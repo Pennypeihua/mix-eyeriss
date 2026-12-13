@@ -3,10 +3,11 @@
 # the layer command (docs/step6-command-fields.md, B42), its checks, and the
 # off-chip streams the controller expects.
 #
-# Command: layer fields (47b) + per cluster fields (37b), shifted in bit 0
+# Command: layer fields (52b) + per cluster fields (37b), shifted in bit 0
 # first (scan chain, Eyeriss v1 JSSC 2017 §II-B; one command per layer,
 # Eyeriss v2 §II). Field order and widths: LAYER_FIELDS / CLUSTER_FIELDS.
-# T, P, W widths are provisional (B24).
+# T, P, W widths are provisional (B24). P is 9b since 2026-12-14 (B53, was 4b,
+# layer 47b): FC7 / FC8 need ceil(4096 / 15) = 274 passes.
 #
 # Role of a cluster on its psum chain (B43): 0 standalone, 1 start, 2 middle,
 # 3 end. Checks (Step 6 review, 2026-11-15):
@@ -38,11 +39,11 @@ from pe_load import KINDS
 
 MODE_INT8 = 2
 LAYER_FIELDS = [("isp", 1), ("wsp", 1), ("c0u", 5), ("c0s", 5), ("n_segment", 4),
-                ("m0", 6), ("mode", 2), ("sgn", 1), ("P", 4), ("T", 8), ("W", 9), ("bias_en", 1)]
+                ("m0", 6), ("mode", 2), ("sgn", 1), ("P", 9), ("T", 8), ("W", 9), ("bias_en", 1)]
 CLUSTER_FIELDS = [("listen", 2, 12), ("imode", 2, 3), ("wmode", 1, 3), ("chain", 2, 1), ("role", 2, 1)]
 G_W = sum(w for _, w in LAYER_FIELDS)
 C_W = sum(w * n for _, w, n in CLUSTER_FIELDS)
-assert (G_W, C_W) == (47, 37)
+assert (G_W, C_W) == (52, 37)
 
 ALONE, START, MID, END = range(4)
 ROLE_NAMES = ("standalone", "start", "middle", "end")
@@ -337,6 +338,17 @@ def records_1x1():
     return [from_cluster(n, L) for n, L in zip(names, C.step4_layers())] + tiled_layers()
 
 
+def p16_record(seed=16):
+    """One cluster, P = 16 (B53): sparse, C = 80, C0 = 5, M = 8, H = W = 6, R = S = 3, bias."""
+    rng = random.Random(seed)
+    L = C.layer(rng, 80, 8, 6, 6, 3, 3, 5, False, False, False, 0.5)
+    return from_cluster("P=16 sparse C=80 C0=5", L)
+
+
+def _fits_old_p(P):
+    return P < 1 << 4                               # the 4b field before B53
+
+
 def records(tag):
     if tag == "1x1":
         return records_1x1()
@@ -423,6 +435,19 @@ if __name__ == "__main__":
     r1 = records_1x1()
     print("wrote", write_vectors([r1[0], r1[3], r1[2], r1[4]], out / "top_1x1_noreset_vectors.hex", reset_each=False))
     print("wrote", write_vectors(records("2x1"), out / "top_2x1_noreset_vectors.hex", reset_each=False))
+    # P >= 16 on one cluster (B53, P field 9b): C = 80 in passes of C0 = 5, so
+    # P = 16 does not fit the old 4b field
+    p16 = p16_record()
+    lay, per = fields(p16)
+    v, nb = encode(lay, per)
+    assert lay["P"] == 16 and decode(v, 1)[0]["P"] == 16
+    _need(not _fits_old_p(lay["P"]), "P = 16 must not fit 4b")
+    print(f"1x1 {p16['name']}: P={lay['P']}, {nb} command bits: checks PASS")
+    print("wrote", write_vectors([p16], out / "top_1x1_p16_vectors.hex"))
+
+    def p_4b(rec, lay, per):            # P cut to the old 4b field: 16 -> 0, top_conv_tb must FAIL
+        lay["P"] &= 0xF
+    print("wrote", write_vectors([p16_record()], out / "top_1x1_p16_bad_P4_vectors.hex", p_4b))
     t2 = records_1x1()[3]
     print("wrote", write_vectors([t2], out / "top_1x1_bad_T_vectors.hex", bad_T))
     print("wrote", write_vectors([records("2x1")[1]], out / "top_2x1_bad_role_vectors.hex", bad_role))
