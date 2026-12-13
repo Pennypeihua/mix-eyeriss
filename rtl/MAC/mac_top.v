@@ -17,7 +17,8 @@
 //
 // Implemented: MODE_INT8, 2 lanes, lane l = bits [8l+7:8l]; iact lane signed
 // or unsigned (Eyeriss v2 §II), weight lane always signed (Q2-b, settled
-// 2026-11-16); 20b two's-complement add (Eyeriss v2 Fig. 17).
+// 2026-11-16); 20b add (Eyeriss v2 §II, Fig. 17); two's complement is a
+// project inference (Q2-a), the paper only states 20-bit accumulation.
 // INT8 MULTIPLIER = PLACEHOLDER (behavioural *). To be replaced by
 // mult_16x16_dnc once its signed version is done; INT4 / INT2
 // wait for Q6 / Q8, FP16 (fp16_mult_top + FP16 add, Q2-c) after that.
