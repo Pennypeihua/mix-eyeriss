@@ -192,5 +192,178 @@ class PEMapping(unittest.TestCase):
             check_shape(m0, c0, s, u)
 
 
+class SparseAlexNet(unittest.TestCase):
+    """Eyeriss v2 §V 的 sparse AlexNet（ref [14]）：每層形狀與非零 weight 數。
+    對照值是使用者手動讀 .mat 的結果；.mat 不存在就 skip。"""
+
+    # name: (MatConvNet filter H×W×Cin×Cout, stride, pad, G, nnz, total)；fc 只查形狀與 nnz
+    EXPECT = {
+        "conv1": ([11, 11, 3, 96],    4, 0, 1,    5928,    34848),
+        "conv2": ([5, 5, 48, 256],    1, 2, 2,   24577,   307200),
+        "conv3": ([3, 3, 256, 384],   1, 1, 1,   79628,   884736),
+        "conv4": ([3, 3, 192, 384],   1, 1, 2,  126076,   663552),
+        "conv5": ([3, 3, 192, 256],   1, 1, 2,  115016,   442368),
+        "fc6":   ([6, 6, 256, 4096],  None, None, None, 2959501, 37748736),
+        "fc7":   ([1, 1, 4096, 4096], None, None, None, 1536793, 16777216),
+        "fc8":   ([1, 1, 4096, 1000], None, None, None,  887194,  4096000),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        import os
+        import alexnet_model
+        if not os.path.exists(alexnet_model.MAT_PATH):
+            raise unittest.SkipTest(f"{alexnet_model.MAT_PATH} 不存在（41 MB，不進 git；"
+                                    "從 eyeriss.mit.edu/energy.html 下載）")
+        cls.am = alexnet_model
+        cls.layers = {d["name"]: d for d in alexnet_model.parse(alexnet_model.load_mat())}
+
+    def test_shapes_and_nnz(self):
+        for name, (size, stride, pad, g, nnz, total) in self.EXPECT.items():
+            with self.subTest(layer=name):
+                d = self.layers[name]
+                self.assertEqual(d["size"], size)
+                self.assertEqual((d["nnz"], d["total"]), (nnz, total))
+                if stride is not None:
+                    self.assertEqual(d["stride"], [stride, stride])
+                    self.assertEqual(d["pad"], [pad] * 4)
+                    self.assertEqual(d["groups"], g)
+
+    def test_fc_2d_in_file(self):
+        self.assertEqual(self.layers["fc7"]["weight"].shape, (4096, 4096))
+        self.assertEqual(self.layers["fc8"]["weight"].shape, (4096, 1000))
+
+    def test_pytorch_order_keeps_nnz(self):
+        import numpy as np
+        for name, (size, _, _, _, nnz, _) in self.EXPECT.items():
+            with self.subTest(layer=name):
+                w, b = self.am.to_pytorch(self.layers[name])
+                H, W, C, M = size
+                self.assertEqual(w.shape, (M, C, H, W))
+                self.assertEqual(b.shape, (M,))
+                self.assertEqual(int(np.count_nonzero(w)), nnz)
+
+    def test_pytorch_order_element(self):
+        # 抽一個元素確認軸對應：w_pt[m, c, r, s] == w_mcn[r, s, c, m]
+        d = self.layers["conv2"]
+        w, _ = self.am.to_pytorch(d)
+        self.assertEqual(w[200, 17, 3, 1], d["weight"][3, 1, 17, 200])
+
+
+class AlexNetQuant(unittest.TestCase):
+    """quantize.py 產生的 build/alexnet_q（實驗計畫 v0.3 P0-2）的自我檢查。
+    資料或 .mat 不存在就 skip（先跑 cd golden && python quantize.py --parquet-dir ...）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import json
+        import os
+        import quantize
+        man = os.path.join(quantize.OUT_DIR, "manifest.json")
+        if not os.path.exists(man):
+            raise unittest.SkipTest(f"{man} 不存在（先跑 quantize.py --parquet-dir <imagenet validation parquet>）")
+        if not os.path.exists(quantize.MAT_PATH):
+            raise unittest.SkipTest(f"{quantize.MAT_PATH} 不存在")
+        cls.q = quantize
+        with open(man, encoding="utf-8") as f:
+            cls.man = json.load(f)
+        cls.convs, _ = quantize.load_model()
+        cls.images = [im["index"] for im in cls.man["images"]]
+
+    def npz(self, image, layer):
+        import os
+        import numpy as np
+        return np.load(os.path.join(self.q.OUT_DIR, image, layer + ".npz"))
+
+    @staticmethod
+    def im2col_psum(x, w, bias, u, pad, groups):
+        """獨立的 int64 im2col：逐 (r, s) 切片排成 (C·R·S) × (E·F)，跟 quantize.py 的 sliding_window_view 版不同。"""
+        import numpy as np
+        x = np.pad(x.astype(np.int64), ((0, 0), (pad, pad), (pad, pad)))
+        C, H, W = x.shape
+        M, CG, R, S = w.shape
+        E, F = (H - R) // u + 1, (W - S) // u + 1
+        MG = M // groups
+        out = np.zeros((M, E * F), np.int64)
+        for g in range(groups):
+            xg = x[g * CG:(g + 1) * CG]
+            cols = np.empty((CG, R, S, E * F), np.int64)
+            for r in range(R):
+                for s in range(S):
+                    cols[:, r, s] = xg[:, r:r + u * (E - 1) + 1:u, s:s + u * (F - 1) + 1:u].reshape(CG, -1)
+            wg = w[g * MG:(g + 1) * MG].astype(np.int64).reshape(MG, -1)
+            out[g * MG:(g + 1) * MG] = wg @ cols.reshape(CG * R * S, -1)
+        return (out + bias.astype(np.int64)[:, None]).reshape(M, E, F)
+
+    def test_zero_weight_stays_zero(self):
+        import numpy as np
+        for name in self.q.CONV_NAMES:
+            with self.subTest(layer=name):
+                w = self.convs[name]["w"]
+                qw = self.npz(self.images[0], name)["weight"]
+                self.assertEqual(qw.shape, w.shape)
+                self.assertTrue(np.all(qw[w == 0] == 0))
+
+    def test_psum_independent_im2col(self):
+        import numpy as np
+        for img in self.images:
+            for name in self.q.CONV_NAMES:
+                with self.subTest(image=img, layer=name):
+                    d = self.npz(img, name)
+                    ref = self.im2col_psum(d["iact"], d["weight"], d["bias_q"],
+                                           int(d["stride"]), int(d["pad"]), int(d["groups"]))
+                    self.assertTrue(np.array_equal(ref, d["psum"]))
+
+    def test_conv3_conv_py(self):
+        """golden/conv.py 的 conv2d（輸入先補 pad=1、bias = bias_q），只做第 00 張。"""
+        import numpy as np
+        import conv
+        d = self.npz(self.images[0], "conv3")
+        if d["psum"].min() < -(1 << 19) or d["psum"].max() >= (1 << 19):
+            self.skipTest("conv3 psum 超出 20b，conv.py 會 wrap")
+        x = np.pad(d["iact"].astype(np.int64), ((0, 0), (1, 1), (1, 1))).tolist()
+        n_log = len(conv.OVERFLOW_LOG)
+        out = conv.conv2d(x, d["weight"].astype(np.int64).tolist(), int(d["stride"]),
+                          layer="alexnet conv3", bias=d["bias_q"].astype(np.int64).tolist())
+        self.assertEqual(len(conv.OVERFLOW_LOG), n_log)
+        self.assertTrue(np.array_equal(np.array(out, np.int64), d["psum"]))
+
+    def test_conv3_torch(self):
+        import numpy as np
+        try:
+            import torch
+            import torch.nn.functional as tf
+        except Exception as e:                              # noqa: BLE001  torch 裝了但 DLL 載不起來也算沒有
+            self.skipTest(f"PyTorch 無法 import：{type(e).__name__}: {e}")
+        for img in self.images:
+            with self.subTest(image=img):
+                d = self.npz(img, "conv3")
+                y = tf.conv2d(torch.from_numpy(d["iact"].astype(np.float64))[None],
+                              torch.from_numpy(d["weight"].astype(np.float64)),
+                              torch.from_numpy(d["bias_q"].astype(np.float64)),
+                              stride=int(d["stride"]), padding=int(d["pad"]), groups=int(d["groups"]))[0]
+                self.assertTrue(np.array_equal(y.numpy().astype(np.int64), d["psum"]))
+
+    def test_next_iact_recomputed(self):
+        import numpy as np
+        names = self.q.CONV_NAMES
+        for img in self.images:
+            for prev, nxt in zip(names, names[1:]):
+                with self.subTest(image=img, layer=nxt):
+                    p, n = self.npz(img, prev), self.npz(img, nxt)
+                    got = self.q.next_iact(p["psum"], float(p["sx"]), p["sw"], self.convs[prev]["post"],
+                                           float(n["sx"]), nxt)
+                    self.assertEqual(got.dtype, n["iact"].dtype)
+                    self.assertTrue(np.array_equal(got, n["iact"]))
+
+    def test_manifest_scales_match_npz(self):
+        import numpy as np
+        for name in self.q.CONV_NAMES:
+            with self.subTest(layer=name):
+                L, d = self.man["layers"][name], self.npz(self.images[0], name)
+                self.assertEqual(float(d["sx"]), 2.0 ** L["sx_log2"])
+                self.assertTrue(np.array_equal(d["sw"], 2.0 ** np.array(L["sw_log2"], np.float64)))
+
+
 if __name__ == "__main__":
     unittest.main()
