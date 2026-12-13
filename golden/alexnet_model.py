@@ -2,7 +2,7 @@
 # 讀 Eyeriss v2 §V 用的 sparse AlexNet（ref [14] energy-aware pruning），
 # 列出每層形狀與 sparsity，並把 conv / fc weight 轉成 PyTorch 順序存成 npz。
 #
-# 輸入：test/AlexNet_EnergyAwarePruning.mat（eyeriss.mit.edu/energy.html，
+# 輸入：test/original/AlexNet_EnergyAwarePruning.mat（eyeriss.mit.edu/energy.html，
 #       MatConvNet 1.0-beta20 DagNN 格式，欄位 layers / params / meta）
 # 輸出：build/alexnet_pruned.npz，key = "<layer>_w" (M, C/G, R, S)、"<layer>_b" (M,)
 #
@@ -15,7 +15,7 @@ import sys
 import numpy as np
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-MAT_PATH = os.path.join(ROOT, "test", "AlexNet_EnergyAwarePruning.mat")
+MAT_PATH = os.path.join(ROOT, "test", "original", "AlexNet_EnergyAwarePruning.mat")
 NPZ_PATH = os.path.join(ROOT, "build", "alexnet_pruned.npz")
 
 

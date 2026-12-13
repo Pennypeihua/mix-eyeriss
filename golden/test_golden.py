@@ -365,5 +365,68 @@ class AlexNetQuant(unittest.TestCase):
                 self.assertTrue(np.array_equal(d["sw"], 2.0 ** np.array(L["sw_log2"], np.float64)))
 
 
+class AlexNetStats(unittest.TestCase):
+    """quant_stats.py 的 build/alexnet_stats/stats.csv 與 build/alexnet_reg（實驗計畫 v0.3 P4）。
+    資料不存在就 skip。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import os
+        import quant_stats
+        if not os.path.exists(quant_stats.STATS_CSV):
+            raise unittest.SkipTest(f"{quant_stats.STATS_CSV} 不存在（先跑 quant_stats.py run / merge）")
+        cls.qs = quant_stats
+        cls.rows = {int(r["row"]): r for r in quant_stats.read_csv(quant_stats.STATS_CSV)}
+        cls.n_lines = len(quant_stats.read_csv(quant_stats.STATS_CSV))
+
+    EXPECTED_ROWS = 5000       # 2026-12-13：只跑第 513–5512 列（5 段）
+
+    def test_row_count_and_range(self):
+        self.assertEqual(self.n_lines, self.EXPECTED_ROWS)
+        self.assertEqual(len(self.rows), self.n_lines)                 # 列號不重複
+        self.assertFalse(any(r <= 512 for r in self.rows))             # 不含校正用的第 1–512 列
+
+    def _check_dir(self, d, need_all):
+        import json
+        import os
+        import numpy as np
+        man_path = os.path.join(d, "manifest.json")
+        if not os.path.exists(man_path):
+            self.skipTest(f"{man_path} 不存在")
+        with open(man_path, encoding="utf-8") as f:
+            man = json.load(f)
+        n_checked = 0
+        for im in man["images"]:
+            if im["row"] not in self.rows:
+                self.assertFalse(need_all, f"row {im['row']} not in stats.csv")
+                continue
+            r = self.rows[im["row"]]
+            self.assertEqual(r["sha256"], im["sha256"])
+            for L in self.qs.qz.CONV_NAMES:
+                with self.subTest(dir=os.path.basename(d), image=im["index"], layer=L):
+                    p = np.load(os.path.join(d, im["index"], L + ".npz"))["psum"]
+                    self.assertEqual((int(p.min()), int(p.max())),
+                                     (int(r[f"{L}_psum_min"]), int(r[f"{L}_psum_max"])))
+            n_checked += 1
+        return n_checked
+
+    def test_alexnet_q_matches_stats(self):
+        n = self._check_dir(self.qs.Q_DIR, need_all=False)
+        print(f"\n  build/alexnet_q: {n} images also in stats.csv", end=" ")
+
+    def test_alexnet_reg_matches_stats(self):
+        n = self._check_dir(self.qs.REG_DIR, need_all=True)
+        self.assertGreater(n, 0)
+
+    def test_alexnet_reg_fc_matches_stats(self):
+        """fc8 overflow case（build/alexnet_reg_fc）：psum min / max 同 stats.csv，且 fc8 確實超出 20b。"""
+        import os
+        import numpy as np
+        n = self._check_dir(self.qs.REG_FC_DIR, need_all=True)
+        self.assertEqual(n, 1)
+        p = np.load(os.path.join(self.qs.REG_FC_DIR, "00", "fc8.npz"))["psum"]
+        self.assertGreater(int(np.sum((p < -(1 << 19)) | (p >= (1 << 19)))), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
