@@ -157,6 +157,7 @@ def build(L, order="window", expect_deadlock=False):
     for q in range(P):
         cs = range(q * C0, (q + 1) * C0)
         rows_pkts, w_beats = {}, {}
+        n_ops = {}                                          # MAC ops of each used PE (stages 1-5 op stream)
         for i in range(R):
             Wi = [[W[m][c][i] for c in cs] for m in range(M)]
             for j in range(COLS):
@@ -165,6 +166,7 @@ def build(L, order="window", expect_deadlock=False):
                 m_ = map_pe(xr, Wi, M, C0, S, 1, L["iact_signed"], L["iact_dense"], L["wght_dense"],
                             layer=f"pass{q} PE({i},{j})")
                 img0 = m_.windows[0][0]
+                n_ops[pe_index(i, j)] = sum(len(ops) for _, ops in m_.windows)
                 for m in range(M):                                  # the column chain
                     for f in range(F):
                         psum[j][m][f] = wrap(psum[j][m][f] + m_.ref[m][f])
@@ -205,7 +207,7 @@ def build(L, order="window", expect_deadlock=False):
             assert deliver([w_streams[i]], [0] * COLS, COLS) == [w_beats.get(i, [])] * COLS
         for s in i_streams:
             check_agen(IACT["depth"], 0, len(s), 0, 1)
-        passes.append(dict(i_streams=i_streams, w_streams=w_streams, i_order=i_order))
+        passes.append(dict(i_streams=i_streams, w_streams=w_streams, i_order=i_order, n_ops=n_ops))
 
     ref = conv2d(x, W, 1, bias=L["bias"], layer="cluster")
     for j in range(COLS):                                           # chain == conv2d

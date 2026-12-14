@@ -37,10 +37,19 @@
 `ifndef COLS
   `define COLS 1
 `endif
+// Stream and pass limits of the TB arrays (testbench only, 2026-12-14): the
+// defaults fit the Step 4-6 vectors; a real layer (golden/mapper.py) compiles
+// with larger ones, e.g. -DMAX_BEATS=32768 -DMAX_PASSES=1024.
+`ifndef MAX_BEATS
+  `define MAX_BEATS 1024
+`endif
+`ifndef MAX_PASSES
+  `define MAX_PASSES 64
+`endif
 
 module top_conv_tb;
 
-    localparam NC = `ROWS * `COLS, NI = 10, MAX = 1024, CMD_W = 52 + NC * 37;   // scan length: layer 52b (P 9b, B53)
+    localparam NC = `ROWS * `COLS, NI = 10, MAX = `MAX_BEATS, CMD_W = 52 + NC * 37;   // scan length: layer 52b (P 9b, B53)
 
     logic clk = 1'b0, rst_n = 1'b0;
     always #5 clk = ~clk;
@@ -126,7 +135,7 @@ module top_conv_tb;
     integer in_pct = 75, out_pct = 60, timeout_cycles = 100000;
     logic   bad_scan_busy = 1'b0, bad_no_scan = 1'b0, bad_dma_overrun = 1'b0;
     // DMA model for the weight ports: per-pass chunk sizes, beats it may send
-    integer w_ck [0:NC*NI-1][0:63], w_nck [0:NC*NI-1], w_lim [0:NC*NI-1], w_pass;
+    integer w_ck [0:NC*NI-1][0:`MAX_PASSES-1], w_nck [0:NC*NI-1], w_lim [0:NC*NI-1], w_pass;
     logic   req_d;
     wire [NC-1:0] w_over;
     wire [NC*12-1:0] w_ovw;
@@ -180,7 +189,7 @@ module top_conv_tb;
             w_lim[s] = (s % NI >= 3 && s % NI < 6) ? 0 : i_n[s];
             if (s % NI >= 3 && s % NI < 6) begin            // per-pass chunk sizes
                 r = $fscanf(fd, " %h", nck);
-                if (nck > 64) fail("more than 64 passes");
+                if (nck > `MAX_PASSES) fail($sformatf("%0d passes, more than MAX_PASSES = %0d", nck, `MAX_PASSES));
                 w_nck[s] = nck;
                 for (k = 0; k < nck; k = k + 1) begin r = $fscanf(fd, " %h", ck); w_ck[s][k] = ck; end
             end
