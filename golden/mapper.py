@@ -7,7 +7,8 @@
 #     which currently needs P = 1 (B36): MapperError.
 #   - groups = 2: every group is mapped as its own layer; the outputs are
 #     concatenated along M.
-#   - Split across clusters (D5; NOT Fig. 9a, see docs/baseline-deviations.md): all 16
+#   - Split across clusters as Fig. 9a (weight grouped, iact interleaved, B40; the 8×2
+#     division of work is B56): all 16
 #     clusters compute the same 4 output rows, cluster k computes its own M0
 #     output channels, the iacts are broadcast from cluster (0,0) (iact routers
 #     BCAST, routing mask = the RS diagonal, the same in every cluster), every
@@ -113,7 +114,7 @@ def load_layers(name, image_dir=IMAGE_DIR):
 
 
 def candidates(L):
-    """(M0, T, C0) the 8×2 command can express with the D5 split."""
+    """(M0, T, C0) the 8×2 command can express with the Fig. 9a split."""
     per_cluster, rem = divmod(L["M"], NC)
     if rem:
         raise MapperError(f"M = {L['M']} is not a multiple of 16 clusters")
@@ -170,7 +171,7 @@ def _unit(job):
 
 
 # -----------------------------------------------------------------------------
-# 8×2 record of one segment (D5 split)
+# 8×2 record of one segment (Fig. 9a)
 # -----------------------------------------------------------------------------
 def assemble(name, seg, m0, T, builds):
     """builds[(t, k)] = cluster.build of cluster k, tile t. Runs mesh.finish
@@ -301,7 +302,7 @@ FIELDS = ["group", "M0", "C0", "T", "P", "n_segments", "pad_channels", "pad_rows
 
 
 def header_lines(layer, wmode):
-    lines = [f"# layer {layer}, image build/alexnet_reg/00 (dataset row 513), INT8, 8x2 mesh, D5 split (16 clusters same output rows, own output channels; not Fig. 9a)",
+    lines = [f"# layer {layer}, image build/alexnet_reg/00 (dataset row 513), INT8, 8x2 mesh, Fig. 9a split",
              "# stage1_ops_busiest_pe: MAC ops of the busiest PE (map_pe op streams, all tiles / passes /"
              " segments); a LOWER BOUND on compute, ignores load stalls",
              "# stage2_cycles_seg0: top_conv_tb start->done cycles of the FIRST ROW SEGMENT ONLY (output"
