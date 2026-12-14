@@ -107,8 +107,9 @@ def tiled(name, L, T):
         cl = c
         tiles.append(_tile(v))
     # the tiles together are the whole layer: conv2d over all M
-    ref = Mh.conv2d(L["x"], L["W"], 1, bias=L["bias"], layer=name)
-    F = L["Wd"] - L["S"] + 1
+    U = L.get("U", 1)
+    ref = Mh.conv2d(L["x"], L["W"], U, bias=L["bias"], layer=name)
+    F = (L["Wd"] - L["S"]) // U + 1
     for t, tl in enumerate(tiles):
         for j in range(C.COLS):
             want = Mh.out_entries([ref[m][j] for m in range(t * m0, (t + 1) * m0)], m0, F)

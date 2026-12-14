@@ -8,7 +8,7 @@
 #     input channels of R = 3 (B57), then the layer runs like CONV3-5. The
 #     whole-layer check compares with numpy_ref of the UNFOLDED layer.
 #     R <= 3: unchanged.
-#   - U = 1 only: cluster.build maps U = 1 (MapperError otherwise).
+#   - Vertical stride U: cluster.build, PE(i, j) takes ifmap row i + U·j (B41).
 #   - groups = 2: every group is mapped as its own layer; the outputs are
 #     concatenated along M.
 #   - Split across clusters as Fig. 9a (weight grouped, iact interleaved, B40; the 8×2
@@ -98,8 +98,6 @@ def load_layers(name, image_dir=IMAGE_DIR):
     G, U, p = int(d["groups"]), int(d["stride"]), int(d["pad"])
     w = d["weight"].astype(np.int64)
     M, Cg, R, S = w.shape
-    if U != 1:
-        raise MapperError(f"{name}: stride {U}; cluster.py maps U = 1 only")
     x = np.pad(d["iact"].astype(np.int64), ((0, 0), (p, p), (p, p)))
     signed = bool(x.min() < 0)
     lo, hi = (-128, 127) if signed else (0, 255)
@@ -137,16 +135,17 @@ def candidates(L):
 
 def numpy_ref(L):
     """Independent reference (numpy int64, nothing from golden/): bias + sum, 20b two's complement wrap.
-    A folded layer is checked against its unfolded layer (L["orig"]), U = 1."""
+    A folded layer is checked against its unfolded layer (L["orig"]). Stride U both ways."""
     L = L.get("orig", L)
-    assert L.get("U", 1) == 1, "numpy_ref: U = 1 only"
+    U = L.get("U", 1)
     x, w = np.array(L["x"], np.int64), np.array(L["W"], np.int64)
     R, S = L["R"], L["S"]
-    E, F = x.shape[1] - R + 1, x.shape[2] - S + 1
+    E, F = (x.shape[1] - R) // U + 1, (x.shape[2] - S) // U + 1
     out = np.repeat(np.array(L["bias"], np.int64)[:, None, None], E, 1).repeat(F, 2)
     for r in range(R):
         for s in range(S):
-            out += np.einsum("mc,cef->mef", w[:, :, r, s], x[:, r:r + E, s:s + F])
+            out += np.einsum("mc,cef->mef", w[:, :, r, s],
+                             x[:, r:r + U * (E - 1) + 1:U, s:s + U * (F - 1) + 1:U])
     return ((out + (1 << 19)) & ((1 << 20) - 1)) - (1 << 19)   # 20b two's complement wrap
 
 
@@ -187,7 +186,7 @@ def _unit(job):
 def assemble(name, seg, m0, T, builds):
     """builds[(t, k)] = cluster.build of cluster k, tile t. Runs mesh.finish
     per tile and command.fields; returns the record."""
-    F = seg["Wd"] - seg["S"] + 1
+    F = (seg["Wd"] - seg["S"]) // seg.get("U", 1) + 1
     R = seg["R"]
     planes = [({c: Mh.BCAST for c in Mh._clusters(DIMS)}, [(0, 0)], set(Mh._clusters(DIMS)))] * 3
     wplanes = [({c: 0 for c in Mh._clusters(DIMS)}, Mh._clusters(DIMS), set(Mh._clusters(DIMS)))] * R
@@ -242,7 +241,7 @@ def _unpack(entries, m0, F):
 
 def segment_outputs(rec, seg, m0, T):
     """Expected output entries of a record -> M × n_real × F (padding rows dropped)."""
-    F = seg["Wd"] - seg["S"] + 1
+    F = (seg["Wd"] - seg["S"]) // seg.get("U", 1) + 1
     got = np.zeros((T * NC * m0, seg["n_real"], F), np.int64)
     for t, tl in enumerate(rec["tiles"]):
         for k in range(NC):
@@ -299,26 +298,30 @@ def evaluate(pool, gi, L, wdense, m0, T, c0, seg_ids=None, keep=False, log=print
 def iact_beats_unfolded(L, c0):
     """Estimate for B57: off-chip iact beats if the UNFOLDED layer (L["orig"])
     ran with the same C0 and 4-row segments and every pass sent each input row
-    it needs ONCE (rows e0·U .. e0·U + U·3 + R - 1 of C0 original channels),
-    i.e. what a psum chain of R PE rows would get. Built with the same packet
-    code as cluster.build (row_segments, iact_row_packets, one routing beat per
-    packet) plus one length beat per pass and iact bank (B44). U = 1 only."""
+    it needs ONCE (rows i + U·j, i < R, j < 4, of the segment's
+    rows e0·U .. e0·U + U·3 + R - 1 of C0 original channels; rows no PE would
+    use are not sent, as in cluster.build), i.e. what a psum chain of R PE rows
+    would get. Built with the same packet code as cluster.build (row_segments,
+    iact_row_packets, one routing beat per packet) plus one length beat per
+    pass and iact bank (B44)."""
     from noc_local import frame
     from pe_control import row_segments
     from pe_load import iact_row_packets
     O = L.get("orig", L)
-    assert O.get("U", 1) == 1
-    S = O["S"]
-    F = O["Wd"] - S + 1
+    S, R, U = O["S"], O["R"], O.get("U", 1)
+    F = (O["Wd"] - S) // U + 1
+    n_segment = math.ceil(S / U)
+    used = sorted({i + U * j for i in range(R) for j in range(ROWS_PER_SEG)})
     total = 0
     for seg in split_rows(pad_channels(O, c0), ROWS_PER_SEG):
         for q in range(seg["P"]):
             total += Cl.N_IACT_ROUTERS                        # length beat of each iact bank
-            for h in range(seg["H"]):
+            for h in used:
                 xr = [seg["x"][c][h] for c in range(q * c0, (q + 1) * c0)]
-                sl = row_segments(xr, 1)
-                sl += [[0] * c0] * max(0, F - 1 + S - len(sl))
-                total += sum(len(frame(0, p)) for p in iact_row_packets(sl[:F - 1 + S], S, O["iact_dense"]))
+                sl = row_segments(xr, U)
+                sl += [[0] * (c0 * U)] * max(0, F - 1 + n_segment - len(sl))
+                total += sum(len(frame(0, p)) for p in
+                             iact_row_packets(sl[:F - 1 + n_segment], n_segment, O["iact_dense"]))
     return total
 
 

@@ -4,7 +4,8 @@
 #
 # Mapping (given, no search; Step 4 decision 7, Eyeriss v1 RS mapping):
 #   PE(i, j), i = PE row 0..R-1 (0 = bottom), j = column 0..3
-#     filter row i, ifmap row h = i + j, output row j
+#     filter row i, ifmap row h = i + U·j, output row j (vertical stride U,
+#     B41, the rule of mesh.py; horizontal stride inside the PE, map_pe)
 #   column j accumulates its R PEs bottom to top (§III-C-3), psum chain length
 #   L = R (decision 4); PE rows >= R are idle.
 #   Input channels in passes of C0: pass q uses channels q*C0 .. q*C0+C0-1;
@@ -12,8 +13,9 @@
 # Data paths (decisions 1-6):
 #   iact   off-chip -> iact bank r -> iact router r (unicast) -> noc_local
 #          ifmap row h is held by bank / router h % 3; PE(i, j) listens to
-#          router (i + j) % 3; every packet is framed with a routing beat whose
-#          mask = the PEs on diagonal i + j = h.
+#          router (i + U·j) % 3; every packet is framed with a routing beat whose
+#          mask = the PEs with i + U·j = h. Rows no PE uses (U > R, e.g. rows
+#          3, 7, 11 for U = 4, R = 3) are not sent (user decision 2026-12-14).
 #          Router r sends window by window: for f: for h of r (ascending):
 #          the packet of window f of row h. (A whole row before the next one
 #          would deadlock: PEs of different rows share a psum column.)
@@ -21,7 +23,7 @@
 #   psum   bias (off-chip) -> psum bank j (write run 0); pass q: bank j ->
 #          psum router j -> PE(0, j) ... PE(R-1, j) -> psum router j -> bank j
 #          (write run q+1), the last pass -> off-chip (B25-B27).
-# Expected output = conv.conv2d(x, W, 1, bias): column j sends output row j,
+# Expected output = conv.conv2d(x, W, U, bias): column j sends output row j,
 # per position f ceil(M/2) entries {out[2k+1], out[2k]}.
 #
 # Deadlock check (U17): check_deadlock() plays a send order beat by beat with
@@ -129,14 +131,17 @@ def check_deadlock(order, R, F, buf=PE_BUF, columns=None):
             raise DeadlockError(f"blocked: router heads {heads}, computed {ran}, out {out}")
 
 
-def layer(rng, C, M, H, Wd, R, S, C0, iact_dense, wght_dense, iact_signed, sparsity, bias=True):
-    E = H - R + 1
+def layer(rng, C, M, H, Wd, R, S, C0, iact_dense, wght_dense, iact_signed, sparsity, bias=True, U=1):
+    E = (H - R) // U + 1
     assert E == COLS and R <= ROWS and C % C0 == 0
     x = rand_iact(rng, (C, H, Wd), sparsity, iact_signed)
     W = rand_weight(rng, (M, C, R, S), sparsity)
     b = [rng.randint(-40000, 40000) for _ in range(M)] if bias else None
-    return dict(C=C, M=M, H=H, Wd=Wd, R=R, S=S, C0=C0, P=C // C0, x=x, W=W, bias=b,
-                iact_dense=iact_dense, wght_dense=wght_dense, iact_signed=iact_signed)
+    L = dict(C=C, M=M, H=H, Wd=Wd, R=R, S=S, C0=C0, P=C // C0, x=x, W=W, bias=b,
+             iact_dense=iact_dense, wght_dense=wght_dense, iact_signed=iact_signed)
+    if U != 1:
+        L["U"] = U
+    return L
 
 
 def build(L, order="window", expect_deadlock=False):
@@ -146,9 +151,10 @@ def build(L, order="window", expect_deadlock=False):
     The order must pass check_deadlock unless expect_deadlock (then it must fail)."""
     C, M, R, S, C0, P = L["C"], L["M"], L["R"], L["S"], L["C0"], L["P"]
     x, W = L["x"], L["W"]
-    F = L["Wd"] - S + 1
-    n_segment = math.ceil(S / 1)
-    listen = [((i + j) % N_IACT_ROUTERS if i < R else 0) for i in range(ROWS) for j in range(COLS)]
+    U = L.get("U", 1)
+    F = (L["Wd"] - S) // U + 1
+    n_segment = math.ceil(S / U)
+    listen = [((i + U * j) % N_IACT_ROUTERS if i < R else 0) for i in range(ROWS) for j in range(COLS)]
     passes = []
     psum = [[[0] * F for _ in range(M)] for _ in range(COLS)]       # per column: running psums
     if L["bias"]:
@@ -161,9 +167,9 @@ def build(L, order="window", expect_deadlock=False):
         for i in range(R):
             Wi = [[W[m][c][i] for c in cs] for m in range(M)]
             for j in range(COLS):
-                h = i + j
+                h = i + U * j
                 xr = [x[c][h] for c in cs]
-                m_ = map_pe(xr, Wi, M, C0, S, 1, L["iact_signed"], L["iact_dense"], L["wght_dense"],
+                m_ = map_pe(xr, Wi, M, C0, S, U, L["iact_signed"], L["iact_dense"], L["wght_dense"],
                             layer=f"pass{q} PE({i},{j})")
                 img0 = m_.windows[0][0]
                 n_ops[pe_index(i, j)] = sum(len(ops) for _, ops in m_.windows)
@@ -171,8 +177,8 @@ def build(L, order="window", expect_deadlock=False):
                     for f in range(F):
                         psum[j][m][f] = wrap(psum[j][m][f] + m_.ref[m][f])
                 if h not in rows_pkts:
-                    segment_list = row_segments(xr, 1)
-                    segment_list += [[0] * C0] * max(0, F - 1 + n_segment - len(segment_list))
+                    segment_list = row_segments(xr, U)
+                    segment_list += [[0] * (C0 * U)] * max(0, F - 1 + n_segment - len(segment_list))
                     rows_pkts[h] = iact_row_packets(segment_list[:F - 1 + n_segment], n_segment, L["iact_dense"])
                 if i not in w_beats:
                     w_beats[i] = encode_packet("weight", img0["w_addr"] or [0] * img0["w_n_segment"],
@@ -187,7 +193,7 @@ def build(L, order="window", expect_deadlock=False):
         else:
             sends = [(f, h) for f in range(F) for h in sorted(rows_pkts)]
         for f, h in sends:
-            pes = [pe_index(i, h - i) for i in range(R) if 0 <= h - i < COLS]
+            pes = [pe_index(i, (h - i) // U) for i in range(R) if (h - i) % U == 0 and 0 <= (h - i) // U < COLS]
             i_streams[h % N_IACT_ROUTERS] += frame(sum(1 << p for p in pes), rows_pkts[h][f])
             i_order[h % N_IACT_ROUTERS].append((pes, f, len(rows_pkts[h][f])))
         try:
@@ -201,7 +207,7 @@ def build(L, order="window", expect_deadlock=False):
         got = deliver(i_streams, listen, ROWS * COLS)
         for i in range(ROWS):
             for j in range(COLS):
-                want = [b for f in range(F) for b in rows_pkts[i + j][f]] if i < R else []
+                want = [b for f in range(F) for b in rows_pkts[i + U * j][f]] if i < R else []
                 assert got[pe_index(i, j)] == want, (q, i, j)
         for i in range(ROWS):
             assert deliver([w_streams[i]], [0] * COLS, COLS) == [w_beats.get(i, [])] * COLS
@@ -209,7 +215,7 @@ def build(L, order="window", expect_deadlock=False):
             check_agen(IACT["depth"], 0, len(s), 0, 1)
         passes.append(dict(i_streams=i_streams, w_streams=w_streams, i_order=i_order, n_ops=n_ops))
 
-    ref = conv2d(x, W, 1, bias=L["bias"], layer="cluster")
+    ref = conv2d(x, W, U, bias=L["bias"], layer="cluster")
     for j in range(COLS):                                           # chain == conv2d
         assert psum[j] == [ref[m][j] for m in range(M)], j
     entries = -(-M // 2) * F
@@ -225,8 +231,8 @@ def build(L, order="window", expect_deadlock=False):
     bias = [bias_entries(L["bias"], M, F) if L["bias"] else [] for _ in range(COLS)]
     cfg = dict(P=P, bias_en=int(bool(L["bias"])), R=R, F=F, M=M, iact_signed=int(L["iact_signed"]),
                i_sparse=int(not L["iact_dense"]), w_sparse=int(not L["wght_dense"]),
-               i_dcw=C0 if L["iact_dense"] else 0, w_dcw=-(-M // 2) if L["wght_dense"] else 0,
-               c0u=C0, c0s=C0 * S, n_segment=n_segment, entries=entries, listen=listen, chain=[R] * COLS)
+               i_dcw=C0 * U if L["iact_dense"] else 0, w_dcw=-(-M // 2) if L["wght_dense"] else 0,
+               c0u=C0 * U, c0s=C0 * S, n_segment=n_segment, entries=entries, listen=listen, chain=[R] * COLS)
     return dict(cfg=cfg, bias=bias, passes=passes, out=out)
 
 

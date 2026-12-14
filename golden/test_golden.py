@@ -478,5 +478,59 @@ class FoldRows(unittest.TestCase):
                             conv2d(L["x"], L["W"], 1, bias=L["bias"]))
 
 
+class ClusterStride(unittest.TestCase):
+    """cluster.build with vertical stride U (B41 rule, PE(i, j) takes ifmap row
+    i + U·j): the output entries equal conv2d with stride U, and only the rows
+    some PE uses are sent (user decision 2026-12-14)."""
+
+    def _run(self, seed, C, M, R, S, U, C0, F, iact_dense=False, wght_dense=False):
+        import cluster as Cl
+        rng = random.Random(seed)
+        H, Wd = U * (Cl.COLS - 1) + R, U * (F - 1) + S
+        L = Cl.layer(rng, C, M, H, Wd, R, S, C0, iact_dense, wght_dense, bool(seed % 2), 0.4, U=U)
+        v = Cl.build(L)
+        ref = conv2d(L["x"], L["W"], U, bias=L["bias"])
+        self.assertEqual(len(ref[0]), Cl.COLS)
+        self.assertEqual(len(ref[0][0]), F)
+        for j in range(Cl.COLS):
+            want = []
+            for f in range(F):
+                vals = [ref[m][j][f] for m in range(M)] + [0] * (M % 2)
+                want += [(vals[2 * k] & Cl.PSUM_LANE) | ((vals[2 * k + 1] & Cl.PSUM_LANE) << 20)
+                         for k in range(len(vals) // 2)]
+            self.assertEqual(v["out"][j], want, f"column {j}")
+        used = {i + U * j for i in range(R) for j in range(Cl.COLS)}
+        for p in v["passes"]:
+            sent = set()
+            for r, order in enumerate(p["i_order"]):
+                for pes, f, n in order:
+                    rows = {(pe // Cl.COLS) + U * (pe % Cl.COLS) for pe in pes}
+                    self.assertEqual(len(rows), 1)
+                    h = rows.pop()
+                    self.assertEqual(h % 3, r)                       # bank / router h % 3
+                    sent.add(h)
+            self.assertEqual(sent, used)
+        cfg = v["cfg"]
+        self.assertEqual((cfg["c0u"], cfg["n_segment"], cfg["F"]), (C0 * U, -(-S // U), F))
+        self.assertEqual(cfg["listen"][:Cl.COLS * R],
+                         [(i + U * j) % 3 for i in range(R) for j in range(Cl.COLS)])
+        return v
+
+    def test_u2(self):
+        self._run(1, 4, 6, 3, 3, 2, 2, 4)                          # rows 0..8 all used
+        self._run(2, 2, 4, 3, 5, 2, 1, 3, iact_dense=True)          # dense iacts: i_dcw = C0·U
+
+    def test_u4(self):
+        v = self._run(3, 2, 6, 3, 11, 4, 1, 3)                     # CONV1 shape after the fold
+        rows = {h for p in v["passes"] for o in p["i_order"] for pes, _, _ in o
+                for h in [pes[0] // 4 + 4 * (pes[0] % 4)]}
+        self.assertTrue(rows.isdisjoint({3, 7, 11}))               # rows no PE uses are not sent
+        self._run(4, 3, 4, 2, 5, 4, 1, 2, wght_dense=True)         # R = 2 < 3
+
+    def test_u1_unchanged_listen(self):
+        v = self._run(5, 4, 8, 3, 3, 1, 2, 4)
+        self.assertEqual(v["cfg"]["c0u"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
