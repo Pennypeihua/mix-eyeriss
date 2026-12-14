@@ -428,5 +428,55 @@ class AlexNetStats(unittest.TestCase):
         self.assertGreater(int(np.sum((p < -(1 << 19)) | (p >= (1 << 19)))), 0)
 
 
+class FoldRows(unittest.TestCase):
+    """layer_split.fold_rows (B57): R > 3 folded into virtual channels of R = 3;
+    the folded layer's conv2d equals the layer's, bias included."""
+
+    def _layer(self, seed, C, M, R, S, U, E, F, pad):
+        from layer_split import rand_layer
+        rng = random.Random(seed)
+        H, Wd = U * (E - 1) + R - 2 * pad, U * (F - 1) + S - 2 * pad
+        L = rand_layer(rng, C, M, H, Wd, R, S, U, iact_signed=bool(seed % 2))
+        if pad:                                             # conv padding, as mapper.load_layers
+            Wp = Wd + 2 * pad
+            L["x"] = [[[0] * Wp] * pad + [[0] * pad + row + [0] * pad for row in ch] + [[0] * Wp] * pad
+                      for ch in L["x"]]
+            L.update(H=H + 2 * pad, Wd=Wp)
+        return L
+
+    def _check(self, L, K):
+        from layer_split import check_fold
+        fl = check_fold(L)
+        E = (L["H"] - L["R"]) // L["U"] + 1
+        self.assertEqual((fl["n_fold"], fl["C"], fl["R"], fl["S"], fl["U"]), (K, L["C"] * K, 3, L["S"], L["U"]))
+        self.assertEqual(fl["H"], L["U"] * (E - 1) + 3)
+        self.assertEqual(fl["bias"], L["bias"])
+        c, k = 1, K - 1                                     # virtual channel (c, k) = index c·K + k
+        self.assertEqual(fl["x"][c * K + k][0], L["x"][c][3 * k])
+        for r in range(3):
+            want = L["W"][0][c][3 * k + r] if 3 * k + r < L["R"] else [0] * L["S"]
+            self.assertEqual(fl["W"][0][c * K + k][r], want)
+
+    def test_r11_u4_pad0(self):
+        for seed in range(3):
+            self._check(self._layer(seed, 2, 3, 11, 11, 4, 3, 2, 0), 4)     # K = 4, last group 2 real rows
+
+    def test_r5_u1_pad2(self):
+        for seed in range(3):
+            self._check(self._layer(seed + 10, 3, 2, 5, 5, 1, 6, 4, 2), 2)  # K = 2, last group 2 real rows
+
+    def test_r6_u2(self):
+        self._check(self._layer(20, 2, 2, 6, 3, 2, 4, 3, 0), 2)              # R multiple of 3: no zero rows
+
+    def test_wrong_fold_caught(self):
+        from layer_split import fold_rows
+        from conv import conv2d
+        L = self._layer(30, 2, 2, 5, 5, 1, 4, 3, 0)
+        fl = fold_rows(L)
+        fl["W"][0][1][0], fl["W"][0][1][1] = fl["W"][0][1][1], fl["W"][0][1][0]   # rows of (c=0, k=1) swapped
+        self.assertNotEqual(conv2d(fl["x"], fl["W"], 1, bias=fl["bias"]),
+                            conv2d(L["x"], L["W"], 1, bias=L["bias"]))
+
+
 if __name__ == "__main__":
     unittest.main()

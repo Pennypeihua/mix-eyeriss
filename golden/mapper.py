@@ -3,8 +3,12 @@
 # and the command + vectors for tb/top/top_conv_tb.v (2026-12-14).
 #
 # Scope, version 1 (user decisions 2026-12-14):
-#   - R <= 3 only (AlexNet CONV3-5). R > 3 needs a psum chain across clusters,
-#     which currently needs P = 1 (B36): MapperError.
+#   - R > 3 (AlexNet CONV1 / CONV2): no psum chain across clusters (it needs
+#     P = 1, B36). layer_split.fold_rows folds the filter rows into virtual
+#     input channels of R = 3 (B57), then the layer runs like CONV3-5. The
+#     whole-layer check compares with numpy_ref of the UNFOLDED layer.
+#     R <= 3: unchanged.
+#   - U = 1 only: cluster.build maps U = 1 (MapperError otherwise).
 #   - groups = 2: every group is mapped as its own layer; the outputs are
 #     concatenated along M.
 #   - Split across clusters as Fig. 9a (weight grouped, iact interleaved, B40; the 8×2
@@ -66,7 +70,7 @@ import numpy as np
 import cluster as Cl
 import command as Cmd
 import mesh as Mh
-from layer_split import pad_channels, split_rows
+from layer_split import fold_rows, pad_channels, split_rows
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -87,14 +91,13 @@ class MapperError(ValueError):
 # -----------------------------------------------------------------------------
 def load_layers(name, image_dir=IMAGE_DIR):
     """npz -> one layer dict per group (cluster.layer() fields + U), iacts
-    zero-padded by the layer's pad (the conv padding, not B54)."""
+    zero-padded by the layer's pad (the conv padding, not B54). R > 3: the
+    group is folded (fold_rows, after the padding, B57); the unfolded group
+    is kept in L["orig"] for the whole-layer check. n_fold = 1 when R <= 3."""
     d = np.load(Path(image_dir) / f"{name}.npz")
     G, U, p = int(d["groups"]), int(d["stride"]), int(d["pad"])
     w = d["weight"].astype(np.int64)
     M, Cg, R, S = w.shape
-    if R > 3:
-        raise MapperError(f"{name}: R = {R} > 3 needs a psum chain across clusters, which currently "
-                          f"needs P = 1 (B36); not in mapper version 1")
     if U != 1:
         raise MapperError(f"{name}: stride {U}; cluster.py maps U = 1 only")
     x = np.pad(d["iact"].astype(np.int64), ((0, 0), (p, p), (p, p)))
@@ -107,9 +110,14 @@ def load_layers(name, image_dir=IMAGE_DIR):
     out = []
     for g in range(G):
         xs = x[g * Cg:(g + 1) * Cg]
-        out.append(dict(C=Cg, M=Mg, H=xs.shape[1], Wd=xs.shape[2], R=R, S=S, U=1,
-                        x=xs.tolist(), W=w[g * Mg:(g + 1) * Mg].tolist(), bias=b[g * Mg:(g + 1) * Mg].tolist(),
-                        iact_dense=False, wght_dense=False, iact_signed=signed, group=g))
+        L = dict(C=Cg, M=Mg, H=xs.shape[1], Wd=xs.shape[2], R=R, S=S, U=U,
+                 x=xs.tolist(), W=w[g * Mg:(g + 1) * Mg].tolist(), bias=b[g * Mg:(g + 1) * Mg].tolist(),
+                 iact_dense=False, wght_dense=False, iact_signed=signed, group=g)
+        if R > 3:
+            L = dict(fold_rows(L), orig=L)
+        else:
+            L["n_fold"] = 1
+        out.append(L)
     return out, d
 
 
@@ -128,7 +136,10 @@ def candidates(L):
 
 
 def numpy_ref(L):
-    """Independent reference (numpy int64, nothing from golden/): bias + sum, 20b two's complement wrap."""
+    """Independent reference (numpy int64, nothing from golden/): bias + sum, 20b two's complement wrap.
+    A folded layer is checked against its unfolded layer (L["orig"]), U = 1."""
+    L = L.get("orig", L)
+    assert L.get("U", 1) == 1, "numpy_ref: U = 1 only"
     x, w = np.array(L["x"], np.int64), np.array(L["W"], np.int64)
     R, S = L["R"], L["S"]
     E, F = x.shape[1] - R + 1, x.shape[2] - S + 1
@@ -250,7 +261,7 @@ def evaluate(pool, gi, L, wdense, m0, T, c0, seg_ids=None, keep=False, log=print
     segs = split_rows(pad_channels(dict(L, wght_dense=wdense), c0), ROWS_PER_SEG)
     seg_ids = range(len(segs)) if seg_ids is None else seg_ids
     ops = np.zeros((NC, Mh.N_PE), np.int64)
-    info = dict(M0=m0, C0=c0, T=T, P=segs[0]["P"], n_segments=len(segs), pad_channels=segs[0]["n_pad_ch"],
+    info = dict(M0=m0, C0=c0, T=T, n_fold=L["n_fold"], P=segs[0]["P"], n_segments=len(segs), pad_channels=segs[0]["n_pad_ch"],
                 pad_rows=sum(len(s["pad_rows"]) for s in segs), legal=True, reason="")
     recs, lays = [], []
     for si in seg_ids:
@@ -271,6 +282,10 @@ def evaluate(pool, gi, L, wdense, m0, T, c0, seg_ids=None, keep=False, log=print
             for p in v["passes"]:
                 for pe, n in p["n_ops"].items():
                     ops[k, pe] += n
+        # off-chip iact beats into cluster (0,0), the broadcast source (Fig. 9a), length beats included;
+        # the other 15 clusters only get a zero length beat per pass and bank
+        ins0 = Cmd.streams(rec)[0][0]
+        info["iact_beats"] = info.get("iact_beats", 0) + sum(len(st) for st in ins0[:3])
         info["max_iact_beats"] = max(info.get("max_iact_beats", 0),
                                      max(len(s) for cl in Cmd.streams(rec)[0] for s in cl[:3]))
         if keep:
@@ -279,6 +294,32 @@ def evaluate(pool, gi, L, wdense, m0, T, c0, seg_ids=None, keep=False, log=print
         log(f"  {m0}x{T} C0={c0} segment {si}: legal")
     info["stage1_ops_busiest_pe"] = int(ops.max())
     return info, recs
+
+
+def iact_beats_unfolded(L, c0):
+    """Estimate for B57: off-chip iact beats if the UNFOLDED layer (L["orig"])
+    ran with the same C0 and 4-row segments and every pass sent each input row
+    it needs ONCE (rows e0·U .. e0·U + U·3 + R - 1 of C0 original channels),
+    i.e. what a psum chain of R PE rows would get. Built with the same packet
+    code as cluster.build (row_segments, iact_row_packets, one routing beat per
+    packet) plus one length beat per pass and iact bank (B44). U = 1 only."""
+    from noc_local import frame
+    from pe_control import row_segments
+    from pe_load import iact_row_packets
+    O = L.get("orig", L)
+    assert O.get("U", 1) == 1
+    S = O["S"]
+    F = O["Wd"] - S + 1
+    total = 0
+    for seg in split_rows(pad_channels(O, c0), ROWS_PER_SEG):
+        for q in range(seg["P"]):
+            total += Cl.N_IACT_ROUTERS                        # length beat of each iact bank
+            for h in range(seg["H"]):
+                xr = [seg["x"][c][h] for c in range(q * c0, (q + 1) * c0)]
+                sl = row_segments(xr, 1)
+                sl += [[0] * c0] * max(0, F - 1 + S - len(sl))
+                total += sum(len(frame(0, p)) for p in iact_row_packets(sl[:F - 1 + S], S, O["iact_dense"]))
+    return total
 
 
 def check_layer(L, m0, T, recs):
@@ -296,8 +337,8 @@ def check_layer(L, m0, T, recs):
 # -----------------------------------------------------------------------------
 # CSV / state
 # -----------------------------------------------------------------------------
-FIELDS = ["group", "M0", "C0", "T", "P", "n_segments", "pad_channels", "pad_rows", "legal",
-          "stage1_ops_busiest_pe", "stage2_cycles_seg0", "stage2_seg0", "full_cycles", "full_result",
+FIELDS = ["group", "M0", "C0", "T", "n_fold", "P", "n_segments", "pad_channels", "pad_rows", "legal",
+          "stage1_ops_busiest_pe", "iact_beats", "iact_beats_unfolded_est", "numpy_equal", "stage2_cycles_seg0", "stage2_seg0", "full_cycles", "full_result",
           "sim_seconds", "full_sim_seconds", "reason"]
 
 
@@ -385,6 +426,12 @@ def cmd_vectors(a):
     if segs is None:
         n_bad, n = check_layer(L, m0, T, recs)
         print(f"whole layer (group {gi}): expected outputs vs numpy reference: {n - n_bad}/{n} equal")
+        info["numpy_equal"] = f"{n - n_bad}/{n}"
+        if L["n_fold"] > 1:
+            info["iact_beats_unfolded_est"] = iact_beats_unfolded(L, c0)
+        print(f"off-chip iact beats: {info['iact_beats']}"
+              + (f", unfolded estimate {info['iact_beats_unfolded_est']}, ratio "
+                 f"{info['iact_beats'] / info['iact_beats_unfolded_est']:.3f}" if L["n_fold"] > 1 else ""))
         if n_bad:
             raise SystemExit("FAIL: expected outputs differ from the numpy reference")
     else:

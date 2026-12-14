@@ -54,6 +54,50 @@ def pad_channels(layer, C0):
     return out
 
 
+def fold_rows(layer, rows=3):
+    """Copy of `layer` with R > rows folded into virtual input channels (this
+    project's design for R > 3, user decision 2026-12-14, docs/baseline-
+    deviations.md B57; the paper does not do this).
+
+    K = ceil(R / rows). Virtual channel (c, k), k = 0..K-1, is input channel c
+    restricted to filter rows rows·k .. rows·k + rows - 1. Virtual channels are
+    ordered c major, k minor: index c·K + k.
+      E  = floor((H - R) / U) + 1   unchanged
+      H' = U·(E - 1) + rows
+      x'[c·K + k] row h    = x[c] row rows·k + h    (h = 0..H'-1; 0 past H)
+      W'[m][c·K + k] row r = W[m][c] row rows·k + r (0 when rows·k + r >= R)
+    C' = C·K, R' = rows; S, U, bias and the other keys unchanged; adds
+    n_fold = K. Output (m, e, f) of the folded layer = output of the layer:
+    every (c, r) term appears once (r = rows·k + r', r' < rows), the zero
+    weight rows only meet the zero (or unused) iact rows past R.
+    Apply after the conv padding, before pad_channels / split_rows."""
+    U, R, S, H, Wd = _stride(layer), layer["R"], layer["S"], layer["H"], layer["Wd"]
+    E = out_width(H, R, U)                     # (H - R) // U + 1
+    assert E >= 1, f"H = {H} < R = {R}"
+    K = math.ceil(R / rows)
+    Hf = U * (E - 1) + rows
+    x = []
+    for ch in layer["x"]:
+        for k in range(K):
+            x.append([list(ch[rows * k + h]) if rows * k + h < H else [0] * Wd for h in range(Hf)])
+    W = [[[list(filt[c][rows * k + r]) if rows * k + r < R else [0] * S for r in range(rows)]
+          for c in range(layer["C"]) for k in range(K)] for filt in layer["W"]]
+    out = copy.deepcopy({k: v for k, v in layer.items() if k not in ("x", "W")})
+    out.update(C=layer["C"] * K, H=Hf, R=rows, x=x, W=W, n_fold=K)
+    return out
+
+
+def check_fold(layer, rows=3):
+    """fold_rows, then conv2d of the folded layer == conv2d of the layer
+    (bias included). Returns the folded layer."""
+    U = _stride(layer)
+    fl = fold_rows(layer, rows)
+    ref = conv2d(layer["x"], layer["W"], U, bias=layer["bias"])
+    got = conv2d(fl["x"], fl["W"], U, bias=fl["bias"])
+    assert got == ref, "folded layer differs from the layer"
+    return fl
+
+
 def split_rows(layer, rows=4):
     """List of segments, one per `rows` output rows along E. Each segment is a
     layer dict with H = U*(rows-1) + R and E = rows, plus
