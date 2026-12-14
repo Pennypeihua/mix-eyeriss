@@ -24,9 +24,13 @@
 #   must equal conv.conv2d over the whole unpadded layer. Every output (m, e, f)
 #   must come from exactly one segment, so the bias is added exactly once.
 #
+# split_cols(layer, n=1) / check_cols(layer, chunks)
+#   Cut the output width F into n chunks (B58), each with its own input
+#   columns; see the docstring. n = 1 keeps the layer as it is.
+#
 # Layer dict: the fields of cluster.layer() -- C, M, H, Wd, R, S, C0, P, x
 # (C × H × Wd), W (M × C × R × S), bias (M values or None) -- plus an optional
-# stride U (default 1; cluster.py maps U = 1 only). Other keys are copied.
+# stride U (default 1; cluster.py takes ifmap row i + U·j, B41). Other keys are copied.
 #
 # Run:  cd golden && python layer_split.py
 
@@ -157,6 +161,62 @@ def check_segments(layer, segs, rows=4):
                 assert seen[m][e][f] == 1, f"output (m={m}, e={e}, f={f}) produced {seen[m][e][f]} times"
                 assert got[m][e][f] == ref[m][e][f], \
                     f"output (m={m}, e={e}, f={f}): segments {got[m][e][f]}, conv2d {ref[m][e][f]}"
+
+
+def split_cols(layer, n=1):
+    """Cut the output width F into n chunks along F, as even as possible, the
+    larger ones first (55, n = 3 -> 19 / 18 / 18). This project's design for an
+    iact bank that cannot hold a whole row stream (user decision 2026-12-14,
+    docs/baseline-deviations.md B58; not in the paper). Chunk i keeps output
+    columns f0 .. f0 + n_real_f - 1 and takes input columns
+        f0·U .. f0·U + U·(n_real_f - 1) + S - 1      (inclusive)
+    (neighbouring chunks share S - U input columns, the outputs do not overlap).
+    Every chunk is a layer dict with Wd = U·(n_real_f - 1) + S, plus
+      f0        first output column of the layer it computes
+      n_real_f  its output columns (all real: no padding along F)
+    (n_real_f, not n_real: a chunk of a split_rows segment keeps the segment's
+    n_real = real output rows). The bias is unchanged: every output belongs to
+    one chunk, so it is added once; no psum is added across chunks.
+    n = 1: one chunk, the layer's data unchanged (f0 = 0, n_real_f = F)."""
+    U, S, Wd = _stride(layer), layer["S"], layer["Wd"]
+    F = out_width(Wd, S, U)
+    assert 1 <= n <= F, f"n = {n} chunks for F = {F}"
+    sizes = [F // n + (1 if i < F % n else 0) for i in range(n)]
+    chunks, f0 = [], 0
+    for nf in sizes:
+        c0, wd = f0 * U, U * (nf - 1) + S
+        ch = copy.deepcopy({k: v for k, v in layer.items() if k != "x"})
+        x = layer["x"] if n == 1 else [[row[c0:c0 + wd] for row in chn] for chn in layer["x"]]
+        ch.update(Wd=wd, x=copy.deepcopy(x), f0=f0, n_real_f=nf)
+        chunks.append(ch)
+        f0 += nf
+    return chunks
+
+
+def check_cols(layer, chunks):
+    """Every output (m, e, f) comes from exactly one chunk, and the chunks put
+    back at f0 equal conv2d over the whole layer (bias included)."""
+    U, M = _stride(layer), layer["M"]
+    ref = conv2d(layer["x"], layer["W"], U, bias=layer["bias"])
+    E, F = len(ref[0]), len(ref[0][0])
+    got = [[[None] * F for _ in range(E)] for _ in range(M)]
+    seen = [[[0] * F for _ in range(E)] for _ in range(M)]
+    for ch in chunks:
+        out = conv2d(ch["x"], ch["W"], U, bias=ch["bias"])
+        assert len(out[0][0]) == ch["n_real_f"], f"chunk at f0 = {ch['f0']}: {len(out[0][0])} columns"
+        for m in range(M):
+            for e in range(E):
+                for j in range(ch["n_real_f"]):
+                    f = ch["f0"] + j
+                    assert f < F, f"chunk at f0 = {ch['f0']} keeps column {f} past F = {F}"
+                    got[m][e][f] = out[m][e][j]
+                    seen[m][e][f] += 1
+    for m in range(M):
+        for e in range(E):
+            for f in range(F):
+                assert seen[m][e][f] == 1, f"output (m={m}, e={e}, f={f}) produced {seen[m][e][f]} times"
+                assert got[m][e][f] == ref[m][e][f], \
+                    f"output (m={m}, e={e}, f={f}): chunks {got[m][e][f]}, conv2d {ref[m][e][f]}"
 
 
 def rand_layer(rng, C, M, H, Wd, R, S, U=1, sparsity=0.3, iact_signed=False, bias=True):

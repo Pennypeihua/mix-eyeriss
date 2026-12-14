@@ -21,6 +21,10 @@
 #     so only M = 16·M0·T is accepted (no partial tile, no zero filters).
 #   - E: golden/layer_split.split_rows (4 output rows per segment, last segment
 #     zero-padded, B54); C: layer_split.pad_channels to a multiple of C0 (B55).
+#     --col-splits n (default 1): every row segment is also cut along the output
+#     width into n chunks (layer_split.split_cols, B58), for a layer whose iact
+#     row streams do not fit the 512-entry iact bank (CONV1). Segment index =
+#     row segment · n + chunk.
 #     Every segment is one layer of the vector file; all segments share one
 #     command, only the data differs.
 #   - Weights sparse (wsp = 1) or dense weight mode (wsp = 0). The "dense"
@@ -48,7 +52,7 @@
 #
 # Usage (from golden/):
 #   python mapper.py search  --layer conv3 [--wmode sparse|dense] [--jobs 18]
-#   python mapper.py vectors --layer conv3 --m0 24 --c0 5 [--segments 0] [--wmode ...]
+#   python mapper.py vectors --layer conv3 --m0 24 --c0 5 [--segments 0] [--wmode ...] [--col-splits 3]
 #   python mapper.py sim     --layer conv3 --m0 24 --c0 5 --vec <hex> [--tag seg0]
 # Outputs: build/mapper/<layer>_<wmode>.csv (+ .json state), build/mapper/*.hex
 
@@ -70,7 +74,7 @@ import numpy as np
 import cluster as Cl
 import command as Cmd
 import mesh as Mh
-from layer_split import fold_rows, pad_channels, split_rows
+from layer_split import fold_rows, pad_channels, split_cols, split_rows
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -160,17 +164,23 @@ def _init(layers):
     _W["segs"] = {}
 
 
-def _segments(gi, c0, wdense):
-    key = (gi, c0, wdense)
+def segments_of(L, c0, ncol=1):
+    """pad_channels, split_rows (4 output rows), then split_cols (ncol chunks
+    along the width) of every row segment: row segment major, chunk minor."""
+    return [ch for seg in split_rows(pad_channels(L, c0), ROWS_PER_SEG) for ch in split_cols(seg, ncol)]
+
+
+def _segments(gi, c0, wdense, ncol):
+    key = (gi, c0, wdense, ncol)
     if key not in _W["segs"]:
         L = dict(_W["layers"][gi], wght_dense=wdense)
-        _W["segs"][key] = split_rows(pad_channels(L, c0), ROWS_PER_SEG)
+        _W["segs"][key] = segments_of(L, c0, ncol)
     return _W["segs"][key]
 
 
 def _unit(job):
-    gi, wdense, m0, T, c0, si, t, k = job
-    seg = _segments(gi, c0, wdense)[si]
+    gi, wdense, m0, T, c0, ncol, si, t, k = job
+    seg = _segments(gi, c0, wdense, ncol)[si]
     ms = range((t * NC + k) * m0, (t * NC + k + 1) * m0)
     Lk = dict(seg, M=m0, W=[seg["W"][m] for m in ms], bias=[seg["bias"][m] for m in ms] if seg["bias"] else None)
     try:
@@ -254,24 +264,25 @@ def segment_outputs(rec, seg, m0, T):
 # -----------------------------------------------------------------------------
 # evaluation of one mapping
 # -----------------------------------------------------------------------------
-def evaluate(pool, gi, L, wdense, m0, T, c0, seg_ids=None, keep=False, log=print):
+def evaluate(pool, gi, L, wdense, m0, T, c0, seg_ids=None, keep=False, log=print, ncol=1):
     """Legality + stage-1 count over all segments (or seg_ids). keep: also
-    return the records (for vectors)."""
-    segs = split_rows(pad_channels(dict(L, wght_dense=wdense), c0), ROWS_PER_SEG)
+    return the records (for vectors). ncol: chunks along the width (B58)."""
+    segs = segments_of(dict(L, wght_dense=wdense), c0, ncol)
     seg_ids = range(len(segs)) if seg_ids is None else seg_ids
     ops = np.zeros((NC, Mh.N_PE), np.int64)
     info = dict(M0=m0, C0=c0, T=T, n_fold=L["n_fold"], P=segs[0]["P"], n_segments=len(segs), pad_channels=segs[0]["n_pad_ch"],
-                pad_rows=sum(len(s["pad_rows"]) for s in segs), legal=True, reason="")
+                col_splits=ncol, pad_rows=sum(len(s["pad_rows"]) for s in segs if s["f0"] == 0),
+                legal=True, reason="", iact_bank_max=[])
     recs, lays = [], []
     for si in seg_ids:
         seg = segs[si]
-        jobs = [(gi, wdense, m0, T, c0, si, t, k) for t in range(T) for k in range(NC)]
+        jobs = [(gi, wdense, m0, T, c0, ncol, si, t, k) for t in range(T) for k in range(NC)]
         builds = {}
         for job, v, err in pool.imap_unordered(_unit, jobs):
             if err:
-                info.update(legal=False, reason=f"segment {si} tile {job[6]} cluster {job[7]}: {err}")
+                info.update(legal=False, reason=f"segment {si} tile {job[7]} cluster {job[8]}: {err}")
                 return info, None
-            builds[(job[6], job[7])] = v
+            builds[(job[7], job[8])] = v
         try:
             rec, lay = assemble(f"{m0}x{T} C0={c0} seg{si}", seg, m0, T, builds)
         except Exception as err:
@@ -285,6 +296,9 @@ def evaluate(pool, gi, L, wdense, m0, T, c0, seg_ids=None, keep=False, log=print
         # the other 15 clusters only get a zero length beat per pass and bank
         ins0 = Cmd.streams(rec)[0][0]
         info["iact_beats"] = info.get("iact_beats", 0) + sum(len(st) for st in ins0[:3])
+        # longest iact bank stream (routing beats included, no length beat) per bank, over tiles and passes
+        info["iact_bank_max"].append([max(len(pc[k][1][b]) for tl in rec["tiles"] for pc in tl["passes"]
+                                          for k in range(NC)) for b in range(3)])
         info["max_iact_beats"] = max(info.get("max_iact_beats", 0),
                                      max(len(s) for cl in Cmd.streams(rec)[0] for s in cl[:3]))
         if keep:
@@ -325,14 +339,26 @@ def iact_beats_unfolded(L, c0):
     return total
 
 
+def _place(seg):
+    """(rows, columns) of the layer's output a segment computes."""
+    nf = seg.get("n_real_f", (seg["Wd"] - seg["S"]) // seg.get("U", 1) + 1)
+    f0 = seg.get("f0", 0)
+    return slice(seg["e0"], seg["e0"] + seg["n_real"]), slice(f0, f0 + nf)
+
+
 def check_layer(L, m0, T, recs):
     """Whole layer bit-exact: the expected outputs of all segments, padding rows
-    dropped, put back at their E position == numpy_ref (independent of conv.py)."""
+    dropped, put back at their (E, F) position == numpy_ref of the unfolded,
+    unsplit layer (independent of conv.py). Every output must be written once."""
     ref = numpy_ref(L)
     got = np.full(ref.shape, np.iinfo(np.int64).min, np.int64)
+    seen = np.zeros(ref.shape, np.int64)
     for _, seg, rec in recs:
         o = segment_outputs(rec, seg, m0, T)
-        got[:, seg["e0"]:seg["e0"] + seg["n_real"]] = o
+        e, f = _place(seg)
+        got[:, e, f] = o
+        seen[:, e, f] += 1
+    assert np.all(seen == 1), "an output is written twice or never"
     n_bad = int(np.sum(got != ref))
     return n_bad, int(ref.size)
 
@@ -340,7 +366,7 @@ def check_layer(L, m0, T, recs):
 # -----------------------------------------------------------------------------
 # CSV / state
 # -----------------------------------------------------------------------------
-FIELDS = ["group", "M0", "C0", "T", "n_fold", "P", "n_segments", "pad_channels", "pad_rows", "legal",
+FIELDS = ["group", "M0", "C0", "T", "n_fold", "col_splits", "P", "n_segments", "pad_channels", "pad_rows", "legal",
           "stage1_ops_busiest_pe", "iact_beats", "iact_beats_unfolded_est", "numpy_equal", "stage2_cycles_seg0", "stage2_seg0", "full_cycles", "full_result",
           "sim_seconds", "full_sim_seconds", "reason"]
 
@@ -386,8 +412,8 @@ def save_state(layer, wmode, st):
             w.writerow(r)
 
 
-def key_of(g, m0, c0):
-    return f"g{g}_m{m0}_c{c0}"
+def key_of(g, m0, c0, ncol=1):
+    return f"g{g}_m{m0}_c{c0}" + (f"_cs{ncol}" if ncol > 1 else "")
 
 
 # -----------------------------------------------------------------------------
@@ -400,11 +426,11 @@ def cmd_search(a):
     with mp.Pool(a.jobs, _init, (layers,)) as pool:
         for gi, L in enumerate(layers):
             for m0, T, c0 in candidates(L):
-                k = key_of(gi, m0, c0)
+                k = key_of(gi, m0, c0, a.col_splits)
                 if k in st and "stage1_ops_busiest_pe" in st[k] or (k in st and not st[k]["legal"]):
                     continue
                 t0 = time.time()
-                info, _ = evaluate(pool, gi, L, wdense, m0, T, c0, log=lambda *_: None)
+                info, _ = evaluate(pool, gi, L, wdense, m0, T, c0, log=lambda *_: None, ncol=a.col_splits)
                 info["group"] = gi
                 st[k] = dict(st.get(k, {}), **info)
                 save_state(a.layer, a.wmode, st)
@@ -423,7 +449,7 @@ def cmd_vectors(a):
     assert (m0, T, c0) in candidates(L), "not a candidate"
     segs = None if a.segments is None else a.segments
     with mp.Pool(a.jobs, _init, (layers,)) as pool:
-        info, recs = evaluate(pool, gi, L, wdense, m0, T, c0, seg_ids=segs, keep=True)
+        info, recs = evaluate(pool, gi, L, wdense, m0, T, c0, seg_ids=segs, keep=True, ncol=a.col_splits)
     if not info["legal"]:
         raise SystemExit(f"illegal: {info['reason']}")
     if segs is None:
@@ -438,20 +464,22 @@ def cmd_vectors(a):
         if n_bad:
             raise SystemExit("FAIL: expected outputs differ from the numpy reference")
     else:
-        for si, seg, rec in recs:                    # the rows the segment covers
-            ref = numpy_ref(L)[:, seg["e0"]:seg["e0"] + seg["n_real"]]
+        for si, seg, rec in recs:                    # the rows / columns the segment covers
+            e, f = _place(seg)
+            ref = numpy_ref(L)[:, e, f]
             got = segment_outputs(rec, seg, m0, T)
             assert np.array_equal(ref, got), f"segment {si}: expected outputs differ from numpy"
         print(f"segments {segs}: expected outputs == numpy reference")
     if segs is None:                             # whole layer: legality + stage 1 into the CSV
         with _state_lock(a.layer, a.wmode):
             st = load_state(a.layer, a.wmode)
-            k = key_of(gi, m0, c0)
+            k = key_of(gi, m0, c0, a.col_splits)
             st[k] = dict(st.get(k, {}), group=gi, **info)
             save_state(a.layer, a.wmode, st)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     tag = "all" if segs is None else "seg" + "_".join(map(str, segs))
-    path = OUT_DIR / f"{a.layer}_{a.wmode}_g{gi}_m{m0}_c{c0}_{tag}_vectors.hex"
+    cs = f"_cs{a.col_splits}" if a.col_splits > 1 else ""
+    path = OUT_DIR / f"{a.layer}_{a.wmode}_g{gi}_m{m0}_c{c0}{cs}_{tag}_vectors.hex"
     Cmd.write_vectors([rec for _, _, rec in recs], path)
     lim = dict(max_beats=info["max_iact_beats"] + 16, passes=T * info["P"])
     (path.with_suffix(".json")).write_text(json.dumps(lim))
@@ -499,7 +527,7 @@ def cmd_sim(a):
     print(f"{vec.name}: {res}, cycles {cycles}, {sec:.0f} s simulation, log {log}")
     with _state_lock(a.layer, a.wmode):          # two sims may finish together
         st = load_state(a.layer, a.wmode)
-        k = key_of(a.group, a.m0, a.c0)
+        k = key_of(a.group, a.m0, a.c0, a.col_splits)
         r = st.setdefault(k, dict(group=a.group, M0=a.m0, C0=a.c0, legal=True))
         m = re.fullmatch(r"seg(\d+)", a.tag)
         if m:                                    # one row segment per run
@@ -559,6 +587,7 @@ def main(argv=None):
         p.add_argument("--m0", type=int)
         p.add_argument("--c0", type=int)
         p.add_argument("--segments", type=int, nargs="*")
+        p.add_argument("--col-splits", type=int, default=1, help="chunks along the output width (B58)")
         p.add_argument("--vec")
         p.add_argument("--tag", default="seg0")
         p.add_argument("--timeout", type=int, default=5_000_000)

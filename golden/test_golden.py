@@ -478,6 +478,57 @@ class FoldRows(unittest.TestCase):
                             conv2d(L["x"], L["W"], 1, bias=L["bias"]))
 
 
+class SplitCols(unittest.TestCase):
+    """layer_split.split_cols (B58): output width cut into n chunks, each output
+    from exactly one chunk, the chunks put back == conv2d of the layer."""
+
+    def _layer(self, seed, C, M, R, S, U, E, F):
+        from layer_split import rand_layer
+        rng = random.Random(seed)
+        return rand_layer(rng, C, M, U * (E - 1) + R, U * (F - 1) + S, R, S, U, iact_signed=bool(seed % 2))
+
+    def test_sizes_55(self):
+        from layer_split import split_cols
+        L = self._layer(0, 1, 1, 3, 11, 4, 1, 55)                       # CONV1 width: Wd = 227
+        self.assertEqual(L["Wd"], 227)
+        ch = split_cols(L, 3)
+        self.assertEqual([(c["f0"], c["n_real_f"], c["Wd"]) for c in ch], [(0, 19, 83), (19, 18, 79), (37, 18, 79)])
+        self.assertEqual([(c["f0"], c["n_real_f"]) for c in split_cols(L, 2)], [(0, 28), (28, 27)])
+        for c in ch:                                                     # input columns start at f0·U
+            self.assertEqual(c["x"][0][0], L["x"][0][0][4 * c["f0"]:4 * c["f0"] + c["Wd"]])
+
+    def test_u1(self):
+        from layer_split import split_cols, check_cols
+        for seed, n in ((1, 2), (2, 3), (3, 7)):
+            L = self._layer(seed, 3, 4, 3, 3, 1, 4, 7)
+            check_cols(L, split_cols(L, n))
+
+    def test_u4(self):
+        from layer_split import split_cols, check_cols
+        for seed, n in ((4, 2), (5, 3)):
+            L = self._layer(seed, 2, 3, 11, 11, 4, 2, 8)
+            check_cols(L, split_cols(L, n))
+
+    def test_n1_unchanged(self):
+        from layer_split import split_cols
+        L = self._layer(6, 2, 2, 3, 3, 1, 4, 5)
+        (c,) = split_cols(L, 1)
+        self.assertEqual((c["x"], c["W"], c["bias"], c["Wd"], c["f0"], c["n_real_f"]),
+                         (L["x"], L["W"], L["bias"], L["Wd"], 0, 5))
+
+    def test_wrong_split_caught(self):
+        from layer_split import split_cols, check_cols
+        L = self._layer(7, 2, 2, 3, 3, 1, 4, 7)
+        for mut in ("twice", "bias2"):
+            ch = split_cols(L, 3)
+            if mut == "twice":
+                ch[1]["f0"] -= 1                                         # a column twice, the last missing
+            else:
+                ch[2]["bias"] = [2 * b for b in ch[2]["bias"]]
+            with self.assertRaises(AssertionError):
+                check_cols(L, ch)
+
+
 class ClusterStride(unittest.TestCase):
     """cluster.build with vertical stride U (B41 rule, PE(i, j) takes ifmap row
     i + U·j): the output entries equal conv2d with stride U, and only the rows
