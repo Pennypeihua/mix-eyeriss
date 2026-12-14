@@ -7,7 +7,7 @@
 #     which currently needs P = 1 (B36): MapperError.
 #   - groups = 2: every group is mapped as its own layer; the outputs are
 #     concatenated along M.
-#   - Split across clusters only as mesh.py scen_9a (Eyeriss v2 Fig. 9a): all 16
+#   - Split across clusters (D5; NOT Fig. 9a, see docs/baseline-deviations.md): all 16
 #     clusters compute the same 4 output rows, cluster k computes its own M0
 #     output channels, the iacts are broadcast from cluster (0,0) (iact routers
 #     BCAST, routing mask = the RS diagonal, the same in every cluster), every
@@ -65,7 +65,6 @@ import numpy as np
 import cluster as Cl
 import command as Cmd
 import mesh as Mh
-from conv import wrap
 from layer_split import pad_channels, split_rows
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -114,7 +113,7 @@ def load_layers(name, image_dir=IMAGE_DIR):
 
 
 def candidates(L):
-    """(M0, T, C0) the 8×2 command can express with the Fig. 9a split."""
+    """(M0, T, C0) the 8×2 command can express with the D5 split."""
     per_cluster, rem = divmod(L["M"], NC)
     if rem:
         raise MapperError(f"M = {L['M']} is not a multiple of 16 clusters")
@@ -128,7 +127,7 @@ def candidates(L):
 
 
 def numpy_ref(L):
-    """Independent reference (numpy int64, not conv.py): bias + sum, 20b wrap."""
+    """Independent reference (numpy int64, nothing from golden/): bias + sum, 20b two's complement wrap."""
     x, w = np.array(L["x"], np.int64), np.array(L["W"], np.int64)
     R, S = L["R"], L["S"]
     E, F = x.shape[1] - R + 1, x.shape[2] - S + 1
@@ -136,7 +135,7 @@ def numpy_ref(L):
     for r in range(R):
         for s in range(S):
             out += np.einsum("mc,cef->mef", w[:, :, r, s], x[:, r:r + E, s:s + F])
-    return np.vectorize(wrap)(out)
+    return ((out + (1 << 19)) & ((1 << 20) - 1)) - (1 << 19)   # 20b two's complement wrap
 
 
 # -----------------------------------------------------------------------------
@@ -171,7 +170,7 @@ def _unit(job):
 
 
 # -----------------------------------------------------------------------------
-# 8×2 record of one segment (Fig. 9a)
+# 8×2 record of one segment (D5 split)
 # -----------------------------------------------------------------------------
 def assemble(name, seg, m0, T, builds):
     """builds[(t, k)] = cluster.build of cluster k, tile t. Runs mesh.finish
@@ -302,7 +301,7 @@ FIELDS = ["group", "M0", "C0", "T", "P", "n_segments", "pad_channels", "pad_rows
 
 
 def header_lines(layer, wmode):
-    lines = [f"# layer {layer}, image build/alexnet_reg/00 (dataset row 513), INT8, 8x2 mesh, Fig. 9a split",
+    lines = [f"# layer {layer}, image build/alexnet_reg/00 (dataset row 513), INT8, 8x2 mesh, D5 split (16 clusters same output rows, own output channels; not Fig. 9a)",
              "# stage1_ops_busiest_pe: MAC ops of the busiest PE (map_pe op streams, all tiles / passes /"
              " segments); a LOWER BOUND on compute, ignores load stalls",
              "# stage2_cycles_seg0: top_conv_tb start->done cycles of the FIRST ROW SEGMENT ONLY (output"
@@ -393,6 +392,12 @@ def cmd_vectors(a):
             got = segment_outputs(rec, seg, m0, T)
             assert np.array_equal(ref, got), f"segment {si}: expected outputs differ from numpy"
         print(f"segments {segs}: expected outputs == numpy reference")
+    if segs is None:                             # whole layer: legality + stage 1 into the CSV
+        with _state_lock(a.layer, a.wmode):
+            st = load_state(a.layer, a.wmode)
+            k = key_of(gi, m0, c0)
+            st[k] = dict(st.get(k, {}), group=gi, **info)
+            save_state(a.layer, a.wmode, st)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     tag = "all" if segs is None else "seg" + "_".join(map(str, segs))
     path = OUT_DIR / f"{a.layer}_{a.wmode}_g{gi}_m{m0}_c{c0}_{tag}_vectors.hex"
@@ -406,8 +411,8 @@ def _pow2(n):
     return 1 << max(10, math.ceil(math.log2(max(n, 1))))
 
 
-def run_sim(vec, max_beats, max_passes, timeout, log_path):
-    """Compile (cached per size) and run top_conv_tb 8×2; returns (result, cycles list, seconds)."""
+def sim_binary(max_beats, max_passes):
+    """top_conv_tb 8×2 compiled for these array sizes (cached; compile before running sims in parallel)."""
     mb, mpz = _pow2(max_beats), _pow2(max_passes)
     sim_dir = OUT_DIR / "sim"
     sim_dir.mkdir(parents=True, exist_ok=True)
@@ -418,6 +423,12 @@ def run_sim(vec, max_beats, max_passes, timeout, log_path):
         subprocess.run(["iverilog", "-g2012", "-I", "rtl/include", "-DROWS=8", "-DCOLS=2",
                         f"-DMAX_BEATS={mb}", f"-DMAX_PASSES={mpz}", "-s", "top_conv_tb",
                         "-o", str(binp), *rtl, "tb/top/top_conv_tb.v"], cwd=ROOT, check=True)
+    return binp
+
+
+def run_sim(vec, max_beats, max_passes, timeout, log_path):
+    """Run top_conv_tb 8×2; returns (result, cycles list, seconds)."""
+    binp = sim_binary(max_beats, max_passes)
     t0 = time.time()
     with open(log_path, "w") as lf:
         subprocess.run(["vvp", "-n", str(binp), f"+vec={Path(vec).as_posix()}", "+in_pct=100", "+out_pct=100",
